@@ -1,0 +1,4 @@
+customtkinter>=5.2.2
+pillow>=11.0.0
+pywin32>=308
+pyinstaller>=6.10.0

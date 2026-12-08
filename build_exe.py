@@ -1,0 +1,184 @@
+"""Build antivirus-friendly --onedir McSkillChatTrigger and clean release package."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent
+if str(APP_DIR) not in sys.path:
+    sys.path.insert(0, str(APP_DIR))
+
+from main import _create_app_icon_ico
+
+INSTALL_BAT_CONTENT = r'''@echo off
+chcp 65001 >nul
+setlocal EnableDelayedExpansion
+
+set "SRC_DIR=%~dp0McSkillChatTrigger"
+if not exist "%SRC_DIR%\McSkillChatTrigger.exe" (
+    echo [ERROR] Folder "McSkillChatTrigger" not found next to Install.bat.
+    pause
+    exit /b 1
+)
+
+set "DEFAULT_DIR=%LOCALAPPDATA%\Programs\McSkillChatTrigger"
+if /i "%~1"=="/silent" (
+    set "TARGET_DIR=%DEFAULT_DIR%"
+    if not "%~2"=="" set "TARGET_DIR=%~2"
+    goto :do_install
+)
+
+echo ==================================================
+echo   McSkill Chat Trigger - Installer
+echo ==================================================
+echo.
+echo Default install folder:
+echo   %DEFAULT_DIR%
+echo.
+set /p "USER_DIR=Press Enter for default, or paste custom path: "
+if "%USER_DIR%"=="" (
+    set "TARGET_DIR=%DEFAULT_DIR%"
+) else (
+    set "TARGET_DIR=%USER_DIR%"
+)
+
+:do_install
+taskkill /F /IM McSkillChatTrigger.exe >nul 2>&1
+if not exist "%TARGET_DIR%" mkdir "%TARGET_DIR%"
+xcopy /E /I /Y "%SRC_DIR%\*" "%TARGET_DIR%\" >nul
+
+set "PS_LNK=%TEMP%\mcskill_create_lnk.ps1"
+> "%PS_LNK%" (
+    echo param^([string]$TargetDir^)
+    echo $ws = New-Object -ComObject WScript.Shell
+    echo $desk = $ws.SpecialFolders^('Desktop'^)
+    echo $prog = $ws.SpecialFolders^('Programs'^)
+    echo $exe = Join-Path $TargetDir 'McSkillChatTrigger.exe'
+    echo $ico = Join-Path $TargetDir 'app_icon.ico'
+    echo $targets = @^(
+    echo     ^(Join-Path $desk 'McSkill Chat Trigger.lnk'^),
+    echo     ^(Join-Path ^(Join-Path $prog 'McSkill Chat Trigger'^) 'McSkill Chat Trigger.lnk'^)
+    echo ^)
+    echo foreach ^($dst in $targets^) {
+    echo     $dir = Split-Path $dst -Parent
+    echo     if ^(-not ^(Test-Path $dir^)^) { New-Item -ItemType Directory -Path $dir -Force ^| Out-Null }
+    echo     $s = $ws.CreateShortcut^($dst^)
+    echo     $s.TargetPath = $exe
+    echo     $s.WorkingDirectory = $TargetDir
+    echo     if ^(Test-Path $ico^) { $s.IconLocation = "$ico,0" } else { $s.IconLocation = "$exe,0" }
+    echo     $s.Description = 'McSkill Chat Trigger'
+    echo     $s.Save^(^)
+    echo }
+)
+powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_LNK%" -TargetDir "%TARGET_DIR%"
+del /Q "%PS_LNK%" >nul 2>&1
+
+> "%TARGET_DIR%\Uninstall.bat" (
+    echo @echo off
+    echo taskkill /F /IM McSkillChatTrigger.exe ^>nul 2^>^&1
+    echo del /Q "%%USERPROFILE%%\Desktop\McSkill Chat Trigger.lnk" ^>nul 2^>^&1
+    echo rmdir /S /Q "%%APPDATA%%\Microsoft\Windows\Start Menu\Programs\McSkill Chat Trigger" ^>nul 2^>^&1
+    echo start "" cmd /c "timeout /t 1 >nul & rmdir /S /Q ""%TARGET_DIR%"""
+)
+
+echo.
+echo Installed to: %TARGET_DIR%
+echo Desktop shortcut: McSkill Chat Trigger
+if /i "%~1"=="/silent" exit /b 0
+start "" "%TARGET_DIR%\McSkillChatTrigger.exe"
+pause
+'''
+
+
+def main() -> int:
+    base_tcl = Path(sys.base_prefix) / "tcl"
+    if (base_tcl / "tcl8.6").is_dir():
+        os.environ.setdefault("TCL_LIBRARY", str(base_tcl / "tcl8.6"))
+    if (base_tcl / "tk8.6").is_dir():
+        os.environ.setdefault("TK_LIBRARY", str(base_tcl / "tk8.6"))
+
+    ico_path = APP_DIR / "app_icon.ico"
+    _create_app_icon_ico(ico_path)
+
+    manifest_path = APP_DIR / "asInvoker.manifest"
+    version_path = APP_DIR / "version_info.txt"
+
+    dist_dir = APP_DIR / "dist"
+    build_dir = APP_DIR / "build"
+
+    # Remove legacy --onefile dropper artifacts from dist/
+    for legacy in (dist_dir / "McSkillChatTrigger.exe", dist_dir / "McSkillChatTrigger_Setup.exe"):
+        if legacy.is_file():
+            legacy.unlink()
+
+    app_dir_out = dist_dir / "McSkillChatTrigger"
+    if app_dir_out.is_dir():
+        shutil.rmtree(app_dir_out, ignore_errors=True)
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--onedir",
+        "--windowed",
+        "--name",
+        "McSkillChatTrigger",
+        "--collect-data",
+        "customtkinter",
+        "--hidden-import",
+        "PIL._tkinter_finder",
+        "--paths",
+        str(APP_DIR),
+        "--distpath",
+        str(dist_dir),
+        "--workpath",
+        str(build_dir),
+        "--specpath",
+        str(APP_DIR),
+    ]
+    if manifest_path.is_file():
+        cmd.extend(["--manifest", str(manifest_path)])
+    if version_path.is_file():
+        cmd.extend(["--version-file", str(version_path)])
+    if ico_path.is_file():
+        cmd.extend(["--icon", str(ico_path)])
+    cmd.append(str(APP_DIR / "main.py"))
+
+    print("Running:", " ".join(cmd))
+    res = subprocess.run(cmd, cwd=str(APP_DIR))
+    if res.returncode != 0:
+        return res.returncode
+
+    exe_path = app_dir_out / "McSkillChatTrigger.exe"
+    if not exe_path.is_file():
+        print("ERROR: EXE not found at", exe_path)
+        return 1
+
+    if ico_path.is_file():
+        shutil.copy2(ico_path, app_dir_out / "app_icon.ico")
+
+    install_bat = dist_dir / "Install.bat"
+    install_bat.write_text(INSTALL_BAT_CONTENT, encoding="utf-8")
+
+    zip_path = dist_dir / "McSkillChatTrigger_Release.zip"
+    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+        zf.write(install_bat, arcname="Install.bat")
+        for file_path in sorted(app_dir_out.rglob("*")):
+            if file_path.is_file():
+                rel = file_path.relative_to(dist_dir)
+                zf.write(file_path, arcname=str(rel))
+
+    print("Built --onedir:", exe_path)
+    print("Built release ZIP:", zip_path, f"({zip_path.stat().st_size / (1024 * 1024):.1f} MB)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

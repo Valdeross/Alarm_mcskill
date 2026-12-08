@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+build/
+dist/
+sounds_cache/
+*.spec
+*.log
+config.json
+app_icon.ico
+.venv/
