@@ -235,17 +235,44 @@ def test_tailer_and_hud() -> None:
     root = tk.Tk()
     root.withdraw()
     mgr = HudPopupManager(root)
-    cfg = NotifierConfig(popup_enabled=True, popup_duration_sec=2.0, popup_opacity=0.92)
+    cfg = NotifierConfig(
+        popup_enabled=True,
+        popup_corner="bottom-right",
+        popup_duration_sec=2.0,
+        popup_opacity=0.92,
+        popup_scale=1.15,
+        popup_font_size=11,
+    )
     mgr.show_alert(
-        PopupPayload("PM", "andre28", "s13", "14:18:00", "Проверка графитового мини-окна", []),
+        PopupPayload("PM", "andre28", "s13", "14:18:00", "Первое сообщение (снизу)", []),
         cfg,
     )
     mgr.show_alert(
-        PopupPayload("MOD", "ModerNick", "s1", "14:18:01", "Проверка модер-чата", ["помощь"]),
+        PopupPayload("MOD", "ModerNick", "s1", "14:18:01", "Второе сообщение (стек вверх)", ["помощь"]),
+        cfg,
+    )
+    mgr.show_alert(
+        PopupPayload("TRIGGER", "selgame", "s6", "14:18:02", "Третье сообщение (ещё выше)", ["4.4 Варп nip"]),
         cfg,
     )
     root.update()
-    assert len(mgr.cards) == 2
+    assert len(mgr.cards) == 3
+    # Verify upward stacking in bottom-right corner: card[1] above card[0], card[2] above card[1]
+    y0 = mgr.cards[0].win.winfo_y()
+    y1 = mgr.cards[1].win.winfo_y()
+    y2 = mgr.cards[2].win.winfo_y()
+    assert y1 < y0 and y2 < y1, f"Expected upward stack, got y={[y0, y1, y2]}"
+
+    # Verify popup_scale grows card size
+    small_cfg = NotifierConfig(popup_enabled=True, popup_scale=0.80, popup_font_size=8)
+    mgr.clear_all()
+    mgr.show_alert(PopupPayload("PM", "a", "s1", "14:19:00", "small", []), small_cfg)
+    root.update()
+    small_w = mgr.cards[0].w
+    mgr.clear_all()
+    mgr.show_alert(PopupPayload("PM", "a", "s1", "14:19:01", "large", []), cfg)
+    root.update()
+    assert mgr.cards[0].w > small_w
     mgr.clear_all()
     root.destroy()
     print("test_tailer_and_hud: OK")
@@ -302,10 +329,14 @@ def test_redesigned_ui() -> None:
                         f"[{page_name} {size_label}] overlap {type(a).__name__} vs {type(b).__name__}"
                     )
 
-    for size_str in ("960x650", "880x600"):
-        app.root.geometry(f"{size_str}+80+60")
+    for size_str in ("980x700", "900x660"):
+        app.root.geometry(f"{size_str}+80+40")
         app.root.update()
         _audit_tree(app.sidebar, "sidebar", size_str)
+        # Verify bottom tray & exit buttons are strictly visible inside sidebar
+        sb_h = app.sidebar.winfo_height()
+        assert app.btn_tray_hide.winfo_y() + app.btn_tray_hide.winfo_height() <= sb_h
+        assert app.btn_exit_side.winfo_y() + app.btn_exit_side.winfo_height() <= sb_h
         for p in ("journal", "channels", "sound", "window"):
             app._select_page(p)
             app.root.update()

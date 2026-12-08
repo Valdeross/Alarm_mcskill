@@ -176,6 +176,8 @@ class NotifierConfig:
     popup_duration_sec: float = 6.0
     popup_opacity: float = 0.94
     popup_click_through: bool = False
+    popup_scale: float = 1.0
+    popup_font_size: int = 9
 
     # App behavior
     minimize_to_tray: bool = True
@@ -203,6 +205,8 @@ class NotifierConfig:
         data["warp_ad_cooldown_min"] = max(1, min(60, int(data["warp_ad_cooldown_min"])))
         data["popup_duration_sec"] = max(2.0, min(15.0, float(data["popup_duration_sec"])))
         data["popup_opacity"] = max(0.65, min(1.0, float(data["popup_opacity"])))
+        data["popup_scale"] = max(0.75, min(1.50, round(float(data["popup_scale"]), 2)))
+        data["popup_font_size"] = max(8, min(16, int(data["popup_font_size"])))
         if data["popup_corner"] not in CORNER_LABELS:
             data["popup_corner"] = "bottom-right"
 

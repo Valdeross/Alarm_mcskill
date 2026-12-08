@@ -296,8 +296,10 @@ class McSkillNotifierApp:
 
         self.root = ctk.CTk()
         self.root.title("McSkill Chat Trigger")
-        self.root.geometry("960x650")
-        self.root.minsize(880, 600)
+        sh = self.root.winfo_screenheight()
+        init_h = min(700, max(620, sh - 60))
+        self.root.geometry(f"980x{init_h}")
+        self.root.minsize(900, 660)
         self.root.configure(fg_color=CLR_BG)
 
         self.ico_path = _create_app_icon_ico(APP_DIR / "app_icon.ico")
@@ -362,7 +364,7 @@ class McSkillNotifierApp:
     def _build_sidebar(self) -> None:
         # Wordmark
         brand = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        brand.pack(fill="x", padx=16, pady=(20, 16))
+        brand.pack(side="top", fill="x", padx=16, pady=(16, 12))
 
         ctk.CTkLabel(
             brand,
@@ -381,7 +383,7 @@ class McSkillNotifierApp:
 
         # Nav items (36px height, 4px gap)
         nav_group = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        nav_group.pack(fill="x", padx=12)
+        nav_group.pack(side="top", fill="x", padx=12)
 
         nav_items = [
             ("journal", "Обзор и журнал"),
@@ -405,8 +407,34 @@ class McSkillNotifierApp:
             btn.pack(fill="x", pady=2)
             self._nav_buttons[key] = btn
 
-        # Spacer
-        ctk.CTkFrame(self.sidebar, fg_color="transparent").pack(fill="both", expand=True)
+        # Bottom controls packed with side="bottom" first so they are ALWAYS visible
+        self.btn_exit_side = ctk.CTkButton(
+            self.sidebar,
+            text="Выход из программы",
+            height=28,
+            corner_radius=8,
+            fg_color="transparent",
+            hover_color=CLR_RAISED,
+            text_color=CLR_MUTED,
+            font=ctk.CTkFont(family=FONT_UI, size=12),
+            command=self.quit_app,
+        )
+        self.btn_exit_side.pack(side="bottom", fill="x", padx=12, pady=(0, 10))
+
+        self.btn_tray_hide = ctk.CTkButton(
+            self.sidebar,
+            text="Свернуть в трей",
+            height=30,
+            corner_radius=8,
+            fg_color=CLR_RAISED,
+            hover_color=CLR_HOVER,
+            border_width=1,
+            border_color=CLR_BORDER_STRONG,
+            text_color=CLR_SEC,
+            font=ctk.CTkFont(family=FONT_UI, size=12),
+            command=self.hide_to_tray,
+        )
+        self.btn_tray_hide.pack(side="bottom", fill="x", padx=12, pady=(0, 6))
 
         # Runtime Status Footer Card in Sidebar
         rt_card = ctk.CTkFrame(
@@ -416,10 +444,10 @@ class McSkillNotifierApp:
             border_width=1,
             border_color=CLR_BORDER,
         )
-        rt_card.pack(fill="x", padx=12, pady=(8, 12))
+        rt_card.pack(side="bottom", fill="x", padx=12, pady=(8, 8))
 
         r1 = ctk.CTkFrame(rt_card, fg_color="transparent")
-        r1.pack(fill="x", padx=12, pady=(10, 4))
+        r1.pack(fill="x", padx=12, pady=(8, 3))
         self.dot_launcher = StatusDot(r1, bg=CLR_CARD, color=CLR_MUTED)
         self.dot_launcher.pack(side="left", padx=(0, 8))
         self.lbl_launcher_side = ctk.CTkLabel(
@@ -432,7 +460,7 @@ class McSkillNotifierApp:
         self.lbl_launcher_side.pack(side="left", fill="x", expand=True)
 
         r2 = ctk.CTkFrame(rt_card, fg_color="transparent")
-        r2.pack(fill="x", padx=12, pady=4)
+        r2.pack(fill="x", padx=12, pady=3)
         self.dot_java = StatusDot(r2, bg=CLR_CARD, color=CLR_MUTED)
         self.dot_java.pack(side="left", padx=(0, 8))
         self.lbl_java_side = ctk.CTkLabel(
@@ -451,12 +479,12 @@ class McSkillNotifierApp:
             text_color=CLR_MUTED,
             anchor="w",
         )
-        self.lbl_client_side.pack(fill="x", padx=12, pady=(2, 10))
+        self.lbl_client_side.pack(fill="x", padx=12, pady=(2, 8))
 
         self.btn_launch = ctk.CTkButton(
             rt_card,
             text="Запустить McSkill",
-            height=32,
+            height=30,
             corner_radius=8,
             fg_color=CLR_RAISED,
             hover_color=CLR_HOVER,
@@ -466,35 +494,7 @@ class McSkillNotifierApp:
             font=ctk.CTkFont(family=FONT_UI, size=12),
             command=self._on_launch_mcskill,
         )
-        self.btn_launch.pack(fill="x", padx=10, pady=(0, 10))
-
-        # Tray & Exit controls at bottom of sidebar
-        self.btn_tray_hide = ctk.CTkButton(
-            self.sidebar,
-            text="Свернуть в трей",
-            height=32,
-            corner_radius=8,
-            fg_color=CLR_RAISED,
-            hover_color=CLR_HOVER,
-            border_width=1,
-            border_color=CLR_BORDER_STRONG,
-            text_color=CLR_SEC,
-            font=ctk.CTkFont(family=FONT_UI, size=12),
-            command=self.hide_to_tray,
-        )
-        self.btn_tray_hide.pack(fill="x", padx=12, pady=(0, 6))
-
-        ctk.CTkButton(
-            self.sidebar,
-            text="Выход из программы",
-            height=30,
-            corner_radius=8,
-            fg_color="transparent",
-            hover_color=CLR_RAISED,
-            text_color=CLR_MUTED,
-            font=ctk.CTkFont(family=FONT_UI, size=12),
-            command=self.quit_app,
-        ).pack(fill="x", padx=12, pady=(0, 14))
+        self.btn_launch.pack(fill="x", padx=10, pady=(0, 8))
 
     def _select_page(self, key: str) -> None:
         self._active_page = key
@@ -1252,10 +1252,10 @@ class McSkillNotifierApp:
         left.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
 
         hud_card = ctk.CTkFrame(left, fg_color=CLR_CARD, corner_radius=12, border_width=1, border_color=CLR_BORDER)
-        hud_card.pack(fill="x", pady=(0, 12))
+        hud_card.pack(fill="x", pady=(0, 10))
 
         hh = ctk.CTkFrame(hud_card, fg_color="transparent")
-        hh.pack(fill="x", padx=16, pady=(12, 8))
+        hh.pack(fill="x", padx=16, pady=(10, 6))
         ctk.CTkLabel(
             hh,
             text="Мини-окно поверх игры",
@@ -1272,14 +1272,14 @@ class McSkillNotifierApp:
         ).pack(side="right")
 
         c_row = ctk.CTkFrame(hud_card, fg_color="transparent")
-        c_row.pack(fill="x", padx=16, pady=(0, 8))
+        c_row.pack(fill="x", padx=16, pady=(0, 6))
         ctk.CTkLabel(c_row, text="Позиция", width=116, anchor="w", text_color=CLR_SEC).pack(side="left")
         self.var_corner = ctk.StringVar(value=CORNER_LABELS["bottom-right"])
         ctk.CTkOptionMenu(
             c_row,
             values=list(CORNER_LABELS.values()),
             variable=self.var_corner,
-            height=30,
+            height=28,
             corner_radius=6,
             fg_color=CLR_BG,
             button_color=CLR_HOVER,
@@ -1288,7 +1288,7 @@ class McSkillNotifierApp:
         ).pack(side="left", fill="x", expand=True)
 
         d_row = ctk.CTkFrame(hud_card, fg_color="transparent")
-        d_row.pack(fill="x", padx=16, pady=(0, 8))
+        d_row.pack(fill="x", padx=16, pady=(0, 6))
         ctk.CTkLabel(d_row, text="Длительность", width=116, anchor="w", text_color=CLR_SEC).pack(side="left")
         self.lbl_dur_val = ctk.CTkLabel(
             d_row, text="6.0 с", width=46, anchor="e", font=ctk.CTkFont(family=FONT_MONO, size=12), text_color=CLR_SEC
@@ -1306,7 +1306,7 @@ class McSkillNotifierApp:
         self.slider_dur.pack(side="left", fill="x", expand=True, padx=8)
 
         o_row = ctk.CTkFrame(hud_card, fg_color="transparent")
-        o_row.pack(fill="x", padx=16, pady=(0, 8))
+        o_row.pack(fill="x", padx=16, pady=(0, 6))
         ctk.CTkLabel(o_row, text="Непрозрачность", width=116, anchor="w", text_color=CLR_SEC).pack(side="left")
         self.lbl_op_val = ctk.CTkLabel(
             o_row, text="94%", width=46, anchor="e", font=ctk.CTkFont(family=FONT_MONO, size=12), text_color=CLR_SEC
@@ -1323,6 +1323,42 @@ class McSkillNotifierApp:
         )
         self.slider_op.pack(side="left", fill="x", expand=True, padx=8)
 
+        sc_row = ctk.CTkFrame(hud_card, fg_color="transparent")
+        sc_row.pack(fill="x", padx=16, pady=(0, 6))
+        ctk.CTkLabel(sc_row, text="Размер блока", width=116, anchor="w", text_color=CLR_SEC).pack(side="left")
+        self.lbl_popup_scale_val = ctk.CTkLabel(
+            sc_row, text="100%", width=46, anchor="e", font=ctk.CTkFont(family=FONT_MONO, size=12), text_color=CLR_SEC
+        )
+        self.lbl_popup_scale_val.pack(side="right")
+        self.slider_popup_scale = ctk.CTkSlider(
+            sc_row,
+            from_=75,
+            to=150,
+            number_of_steps=15,
+            progress_color=CLR_ACCENT,
+            button_color=CLR_TEXT,
+            command=self._on_popup_scale_slide,
+        )
+        self.slider_popup_scale.pack(side="left", fill="x", expand=True, padx=8)
+
+        fn_row = ctk.CTkFrame(hud_card, fg_color="transparent")
+        fn_row.pack(fill="x", padx=16, pady=(0, 6))
+        ctk.CTkLabel(fn_row, text="Размер текста", width=116, anchor="w", text_color=CLR_SEC).pack(side="left")
+        self.lbl_popup_font_val = ctk.CTkLabel(
+            fn_row, text="9 pt", width=46, anchor="e", font=ctk.CTkFont(family=FONT_MONO, size=12), text_color=CLR_SEC
+        )
+        self.lbl_popup_font_val.pack(side="right")
+        self.slider_popup_font = ctk.CTkSlider(
+            fn_row,
+            from_=8,
+            to=16,
+            number_of_steps=8,
+            progress_color=CLR_ACCENT,
+            button_color=CLR_TEXT,
+            command=self._on_popup_font_slide,
+        )
+        self.slider_popup_font.pack(side="left", fill="x", expand=True, padx=8)
+
         self.var_click_through = ctk.BooleanVar(value=False)
         ctk.CTkSwitch(
             hud_card,
@@ -1330,7 +1366,7 @@ class McSkillNotifierApp:
             progress_color=CLR_ACCENT,
             variable=self.var_click_through,
             command=self._save_ui_to_cfg,
-        ).pack(anchor="w", padx=16, pady=(0, 12))
+        ).pack(anchor="w", padx=16, pady=(0, 10))
 
         # System & Paths Card
         sys_card = ctk.CTkFrame(left, fg_color=CLR_CARD, corner_radius=12, border_width=1, border_color=CLR_BORDER)
@@ -1341,7 +1377,7 @@ class McSkillNotifierApp:
             text="Система и файлы",
             font=ctk.CTkFont(family=FONT_UI, size=14, weight="bold"),
             text_color=CLR_TEXT,
-        ).pack(anchor="w", padx=16, pady=(12, 8))
+        ).pack(anchor="w", padx=16, pady=(10, 6))
 
         self.var_only_java = ctk.BooleanVar(value=True)
         ctk.CTkSwitch(
@@ -1350,7 +1386,7 @@ class McSkillNotifierApp:
             progress_color=CLR_OK,
             variable=self.var_only_java,
             command=self._save_ui_to_cfg,
-        ).pack(anchor="w", padx=16, pady=(0, 6))
+        ).pack(anchor="w", padx=16, pady=(0, 5))
 
         self.var_min_tray = ctk.BooleanVar(value=True)
         ctk.CTkSwitch(
@@ -1359,35 +1395,37 @@ class McSkillNotifierApp:
             progress_color=CLR_OK,
             variable=self.var_min_tray,
             command=self._save_ui_to_cfg,
-        ).pack(anchor="w", padx=16, pady=(0, 10))
+        ).pack(anchor="w", padx=16, pady=(0, 8))
 
         e_row = ctk.CTkFrame(sys_card, fg_color="transparent")
-        e_row.pack(fill="x", padx=16, pady=(0, 8))
-        ctk.CTkLabel(e_row, text="McSkill.exe", width=96, anchor="w", text_color=CLR_SEC).pack(side="left")
+        e_row.pack(fill="x", padx=16, pady=(0, 6))
+        e_row.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(e_row, text="McSkill.exe", width=84, anchor="w", text_color=CLR_SEC).grid(row=0, column=0, sticky="w")
         self.entry_exe = ctk.CTkEntry(
-            e_row, height=32, corner_radius=8, fg_color=CLR_BG, border_color=CLR_BORDER_STRONG
+            e_row, height=30, corner_radius=8, fg_color=CLR_BG, border_color=CLR_BORDER_STRONG
         )
-        self.entry_exe.pack(side="left", fill="x", expand=True)
+        self.entry_exe.grid(row=0, column=1, sticky="ew", padx=(8, 0))
         self.entry_exe.bind("<FocusOut>", lambda _e: self._save_ui_to_cfg())
 
         l_row = ctk.CTkFrame(sys_card, fg_color="transparent")
-        l_row.pack(fill="x", padx=16, pady=(0, 12))
-        ctk.CTkLabel(l_row, text="latest.log", width=96, anchor="w", text_color=CLR_SEC).pack(side="left")
+        l_row.pack(fill="x", padx=16, pady=(0, 10))
+        l_row.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(l_row, text="latest.log", width=84, anchor="w", text_color=CLR_SEC).grid(row=0, column=0, sticky="w")
         self.entry_custom_log = ctk.CTkEntry(
             l_row,
-            height=32,
+            height=30,
             corner_radius=8,
             fg_color=CLR_BG,
             border_color=CLR_BORDER_STRONG,
             placeholder_text="Автопоиск активного клиента",
         )
-        self.entry_custom_log.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.entry_custom_log.grid(row=0, column=1, sticky="ew", padx=(8, 8))
         self.entry_custom_log.bind("<FocusOut>", lambda _e: self._save_ui_to_cfg())
         ctk.CTkButton(
             l_row,
             text="Обзор",
             width=72,
-            height=32,
+            height=30,
             corner_radius=8,
             fg_color=CLR_RAISED,
             hover_color=CLR_HOVER,
@@ -1395,7 +1433,7 @@ class McSkillNotifierApp:
             border_color=CLR_BORDER_STRONG,
             text_color=CLR_TEXT,
             command=self._choose_log,
-        ).pack(side="left")
+        ).grid(row=0, column=2, sticky="e")
 
         # Right column: Live HUD Screen Preview Stage
         right = ctk.CTkFrame(body, fg_color=CLR_CARD, corner_radius=12, border_width=1, border_color=CLR_BORDER)
@@ -1557,31 +1595,43 @@ class McSkillNotifierApp:
             return
 
         corner = self._corner_label_to_key.get(self.var_corner.get(), "bottom-right")
-        card_w = min(132, max(96, int(w * 0.42)))
-        card_h = 40
+        scale_factor = float(self.slider_popup_scale.get()) / 100.0 if hasattr(self, "slider_popup_scale") else 1.0
+        card_w = min(int(w * 0.62), max(84, int(round(118 * scale_factor))))
+        card_h = min(56, max(28, int(round(36 * scale_factor))))
         pad = 18
+        gap = 5
+        is_right = "right" in corner
+        is_bottom = "bottom" in corner
 
-        x0 = (w - pad - card_w) if "right" in corner else pad
-        y0 = (h - 26 - card_h) if "bottom" in corner else pad
+        samples = [
+            (CLR_ACCENT, "ЛС · andre28", "привет, зайди на s13"),
+            (CLR_MOD, "Модер-чат · Alex", "проверь жалобу"),
+        ]
+        for idx, (stripe, title, body) in enumerate(samples):
+            x0 = (w - pad - card_w) if is_right else pad
+            if is_bottom:
+                y0 = h - 26 - card_h - idx * (card_h + gap)
+            else:
+                y0 = pad + idx * (card_h + gap)
 
-        c.create_rectangle(x0, y0, x0 + card_w, y0 + card_h, fill=CLR_CARD, outline=CLR_BORDER_STRONG)
-        c.create_rectangle(x0 + 3, y0 + 5, x0 + 6, y0 + card_h - 5, fill=CLR_ACCENT, outline="")
-        c.create_text(
-            x0 + 12,
-            y0 + 12,
-            anchor="w",
-            text="ЛС · andre28",
-            fill=CLR_TEXT,
-            font=(FONT_UI, 8, "bold"),
-        )
-        c.create_text(
-            x0 + 12,
-            y0 + 27,
-            anchor="w",
-            text="привет, зайди на s13",
-            fill=CLR_SEC,
-            font=(FONT_UI, 7),
-        )
+            c.create_rectangle(x0, y0, x0 + card_w, y0 + card_h, fill=CLR_CARD, outline=CLR_BORDER_STRONG)
+            c.create_rectangle(x0 + 3, y0 + 4, x0 + 6, y0 + card_h - 4, fill=stripe, outline="")
+            c.create_text(
+                x0 + 11,
+                y0 + max(10, int(card_h * 0.32)),
+                anchor="w",
+                text=title,
+                fill=CLR_TEXT,
+                font=(FONT_UI, 8, "bold"),
+            )
+            c.create_text(
+                x0 + 11,
+                y0 + max(22, int(card_h * 0.68)),
+                anchor="w",
+                text=body,
+                fill=CLR_SEC,
+                font=(FONT_UI, 7),
+            )
 
     def _on_history_filter_changed(self, value: str) -> None:
         self._history_filter = value
@@ -1681,6 +1731,11 @@ class McSkillNotifierApp:
             op_pct = int(round(c.popup_opacity * 100))
             self.slider_op.set(op_pct)
             self.lbl_op_val.configure(text=f"{op_pct}%")
+            sc_pct = int(round(c.popup_scale * 100))
+            self.slider_popup_scale.set(sc_pct)
+            self.lbl_popup_scale_val.configure(text=f"{sc_pct}%")
+            self.slider_popup_font.set(c.popup_font_size)
+            self.lbl_popup_font_val.configure(text=f"{c.popup_font_size} pt")
             self.var_click_through.set(c.popup_click_through)
             self.var_min_tray.set(c.minimize_to_tray)
 
@@ -1727,6 +1782,8 @@ class McSkillNotifierApp:
         c.popup_corner = self._corner_label_to_key.get(self.var_corner.get(), "bottom-right")
         c.popup_duration_sec = round(float(self.slider_dur.get()), 1)
         c.popup_opacity = round(float(self.slider_op.get()) / 100.0, 2)
+        c.popup_scale = round(float(self.slider_popup_scale.get()) / 100.0, 2)
+        c.popup_font_size = int(round(self.slider_popup_font.get()))
         c.popup_click_through = bool(self.var_click_through.get())
         c.minimize_to_tray = bool(self.var_min_tray.get())
 
@@ -1779,6 +1836,15 @@ class McSkillNotifierApp:
 
     def _on_op_slide(self, value: float) -> None:
         self.lbl_op_val.configure(text=f"{int(round(value))}%")
+        self._save_ui_to_cfg()
+
+    def _on_popup_scale_slide(self, value: float) -> None:
+        self.lbl_popup_scale_val.configure(text=f"{int(round(value))}%")
+        self._save_ui_to_cfg()
+        self._schedule_preview_draw()
+
+    def _on_popup_font_slide(self, value: float) -> None:
+        self.lbl_popup_font_val.configure(text=f"{int(round(value))} pt")
         self._save_ui_to_cfg()
 
     def _on_hud_setting_changed(self) -> None:

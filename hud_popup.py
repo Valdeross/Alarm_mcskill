@@ -75,7 +75,7 @@ KIND_STYLE = {
 CARD_W = 360
 CARD_H = 88
 CARD_GAP = 8
-MAX_VISIBLE_CARDS = 3
+MAX_VISIBLE_CARDS = 5
 
 
 def _get_work_area() -> Tuple[int, int, int, int]:
@@ -100,21 +100,30 @@ class _ToastCard:
         self,
         parent: tk.Misc,
         payload: PopupPayload,
-        scale: float,
+        dpi_scale: float,
+        popup_scale: float,
+        font_size: int,
         opacity: float,
         click_through: bool,
         on_close: Callable[["_ToastCard"], None],
     ) -> None:
         self.parent = parent
         self.payload = payload
-        self.scale = scale
+        self.dpi_scale = dpi_scale
+        self.popup_scale = max(0.75, min(1.50, popup_scale))
+        self.font_size = max(8, min(16, int(font_size)))
+        self.scale = dpi_scale * self.popup_scale
         self.on_close = on_close
         self.closed = False
         self._after_id: Optional[str] = None
         self._hwnd: Optional[int] = None
 
-        self.w = max(1, int(round(CARD_W * scale)))
-        self.h = max(1, int(round(CARD_H * scale)))
+        # Ensure enough vertical height when user picks a large text size
+        min_h_for_font = 42 + self.font_size * 5 + (18 if payload.matched_triggers else 6)
+        base_h = max(CARD_H * self.popup_scale, min_h_for_font)
+
+        self.w = max(1, int(round(CARD_W * self.scale)))
+        self.h = max(1, int(round(base_h * dpi_scale)))
 
         self.win = tk.Toplevel(parent)
         self.win.withdraw()
@@ -153,10 +162,12 @@ class _ToastCard:
 
     def _compute_badge_geom(self, alert_kind: str) -> Tuple[int, int, int, int]:
         label, _, _ = KIND_STYLE.get(alert_kind, KIND_STYLE["PM"])
+        font_ratio = max(1.0, self.font_size / 9.0)
         x0 = self._s(16)
-        y0 = self._s(12)
-        bw = self._s(34 if len(label) <= 3 else (74 if len(label) > 7 else 58))
-        bh = self._s(20)
+        y0 = self._s(10)
+        base_bw = 34 if len(label) <= 3 else (74 if len(label) > 7 else 58)
+        bw = max(self._s(base_bw), int(round(base_bw * self.dpi_scale * font_ratio)))
+        bh = max(self._s(20), int(round((self.font_size + 11) * self.dpi_scale)))
         return x0, y0, bw, bh
 
     def _build_card_bg(self, alert_kind: str) -> ImageTk.PhotoImage:
@@ -174,7 +185,7 @@ class _ToastCard:
 
         # Quiet 3px vertical channel stripe
         draw.rounded_rectangle(
-            (self._s(6), self._s(12), self._s(9), self.h - self._s(12)),
+            (self._s(6), self._s(10), self._s(9), self.h - self._s(10)),
             radius=self._s(2),
             fill=accent,
         )
@@ -193,12 +204,16 @@ class _ToastCard:
         label, accent, _ = KIND_STYLE.get(self.payload.alert_kind, KIND_STYLE["PM"])
         bx, by, bw, bh = self._badge_geom
 
+        meta_pt = max(7, self.font_size - 1)
+        title_pt = self.font_size + 1
+        body_pt = self.font_size
+
         self.canvas.create_text(
             bx + bw // 2,
             by + bh // 2,
             text=label,
             fill=accent,
-            font=("Segoe UI", 8, "bold"),
+            font=("Segoe UI", meta_pt, "bold"),
         )
 
         # Sender + server tag
@@ -213,7 +228,7 @@ class _ToastCard:
             anchor="w",
             text=title,
             fill=TEXT_PRIMARY,
-            font=("Segoe UI", 10, "bold"),
+            font=("Segoe UI", title_pt, "bold"),
         )
 
         # Tabular timestamp right
@@ -224,32 +239,32 @@ class _ToastCard:
             anchor="e",
             text=ts_text,
             fill=TEXT_MUTED,
-            font=("Consolas", 8),
+            font=("Consolas", meta_pt),
         )
 
         # Message text (2 lines max)
         msg = self.payload.text.strip() or "(пустое сообщение)"
         self.canvas.create_text(
             bx,
-            by + bh + self._s(8),
+            by + bh + self._s(6),
             anchor="nw",
             width=self.w - bx - self._s(12),
             text=msg[:140] + ("…" if len(msg) > 140 else ""),
             fill=TEXT_BODY,
-            font=("Segoe UI", 9),
+            font=("Segoe UI", body_pt),
         )
 
         if self.payload.matched_triggers:
             trig_str = "Триггер: " + ", ".join(self.payload.matched_triggers[:3])
-            if len(trig_str) > 40:
-                trig_str = trig_str[:39] + "…"
+            if len(trig_str) > 42:
+                trig_str = trig_str[:41] + "…"
             self.canvas.create_text(
                 bx,
-                self.h - self._s(10),
+                self.h - self._s(8),
                 anchor="sw",
                 text=trig_str,
                 fill=accent,
-                font=("Segoe UI", 8),
+                font=("Segoe UI", meta_pt),
             )
 
     def _apply_win32_styles(self, opacity: float, click_through: bool) -> None:
@@ -355,7 +370,9 @@ class HudPopupManager:
         card = _ToastCard(
             parent=self.root,
             payload=payload,
-            scale=self.scale,
+            dpi_scale=self.scale,
+            popup_scale=cfg.popup_scale,
+            font_size=cfg.popup_font_size,
             opacity=cfg.popup_opacity,
             click_through=cfg.popup_click_through,
             on_close=self._on_card_closed,
@@ -378,18 +395,27 @@ class HudPopupManager:
         is_right = "right" in self._current_corner
         is_bottom = "bottom" in self._current_corner
 
-        ordered = list(reversed(self.cards))
-        for idx, card in enumerate(ordered):
-            x = (wr - card.w - margin) if is_right else (wl + margin)
-            if is_bottom:
-                y = wb - margin - card.h - idx * (card.h + gap)
-            else:
-                y = wt + margin + idx * (card.h + gap)
-
-            if card is new_card:
-                card.show_at(x, y, duration_ms)
-            else:
-                card.move_to(x, y)
+        if is_bottom:
+            # Older alerts stay anchored at the bottom; newer alerts stack upward above them
+            cursor_bottom = wb - margin
+            for card in self.cards:
+                x = (wr - card.w - margin) if is_right else (wl + margin)
+                y = max(wt + margin, cursor_bottom - card.h)
+                cursor_bottom = y - gap
+                if card is new_card:
+                    card.show_at(x, y, duration_ms)
+                else:
+                    card.move_to(x, y)
+        else:
+            cursor_top = wt + margin
+            for card in self.cards:
+                x = (wr - card.w - margin) if is_right else (wl + margin)
+                y = min(wb - margin - card.h, cursor_top)
+                cursor_top = y + card.h + gap
+                if card is new_card:
+                    card.show_at(x, y, duration_ms)
+                else:
+                    card.move_to(x, y)
 
     def clear_all(self) -> None:
         for card in list(self.cards):
