@@ -1,8 +1,8 @@
 # UTF-8
 VSVersionInfo(
   ffi=FixedFileInfo(
-    filevers=(1, 0, 1, 0),
-    prodvers=(1, 0, 1, 0),
+    filevers=(1, 0, 2, 0),
+    prodvers=(1, 0, 2, 0),
     mask=0x3f,
     flags=0x0,
     OS=0x40004,
@@ -18,12 +18,12 @@ VSVersionInfo(
           [
             StringStruct(u'CompanyName', u'McSkill Community Tools'),
             StringStruct(u'FileDescription', u'McSkill Chat Trigger Notifier'),
-            StringStruct(u'FileVersion', u'1.0.1.0'),
+            StringStruct(u'FileVersion', u'1.0.2.0'),
             StringStruct(u'InternalName', u'McSkillChatTrigger'),
             StringStruct(u'LegalCopyright', u'McSkill Community Tools'),
             StringStruct(u'OriginalFilename', u'McSkillChatTrigger.exe'),
             StringStruct(u'ProductName', u'McSkill Chat Trigger'),
-            StringStruct(u'ProductVersion', u'1.0.1.0')
+            StringStruct(u'ProductVersion', u'1.0.2.0')
           ]
         )
       ]

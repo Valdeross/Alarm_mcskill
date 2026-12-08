@@ -4,7 +4,7 @@
 
 ## Скачать и запустить (Windows 10 / 11, без установки Python)
 
-**[Скачать McSkillChatTrigger_Release.zip (v1.0.1, ~31 МБ)](https://github.com/Valdeross/Alarm_mcskill/raw/main/release/McSkillChatTrigger_Release.zip)**
+**[Скачать McSkillChatTrigger_Release.zip (v1.0.2, ~31 МБ)](https://github.com/Valdeross/Alarm_mcskill/raw/main/release/McSkillChatTrigger_Release.zip)**
 
 1. Скачайте и распакуйте `McSkillChatTrigger_Release.zip`.
 2. Запустите **`Install.bat`** (или сразу `McSkillChatTrigger\McSkillChatTrigger.exe`, если не нужна установка).
@@ -28,6 +28,7 @@
 - **Гибкий звуковой микшер**: 6 мягких акустических сигналов (маримба, стук по дереву, капля, аккорд и др.), индивидуальная громкость для ЛС / Модер-чата / Триггеров, антиспам-пауза и масштабирование громкости собственных `.wav` файлов.
 - **Мини-окно (HUD) поверх игры**: `WS_EX_NOACTIVATE` (не сворачивает и не перехватывает управление в Minecraft), выбор угла экрана, прозрачности, длительности и режима «сквозь клики» (`Click-through`).
 - **Сворачивание в трей** и автоматическое определение активного клиента и ника игрока из `latest.log`.
+- **Автообновление с GitHub**: во вкладке **«Окно и система»** программа сама проверяет обновления (`Valdeross/Alarm_mcskill`), скачивает свежую сборку и заменяет старые файлы с сохранением ваших настроек. При установке новой версии через `Install.bat` старые файлы также зачищаются автоматически.
 
 ## Установка на Windows 10 / 11
 1. Скачайте архив `McSkillChatTrigger_Release.zip` из раздела **Releases** (или соберите локально).

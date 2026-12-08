@@ -48,6 +48,7 @@ from PIL import Image, ImageDraw
 from chat_parser import ChatMessage, LogTailer, evaluate_alert, parse_chat_line
 from config import (
     APP_DIR,
+    APP_VERSION,
     CORNER_LABELS,
     LOG_PATH,
     NotifierConfig,
@@ -59,6 +60,7 @@ from hud_popup import HudPopupManager, PopupPayload
 from process_watcher import ProcessState, inspect_runtime, launch_mcskill
 from rules_detector import WarpAdTracker
 from sound_player import compute_effective_volume, play_alert_sound, play_preset
+from updater import UpdateInfo, check_for_update, download_and_launch_updater
 
 MUTEX_NAME = "Local\\McSkillChatNotifierMutex"
 
@@ -286,6 +288,8 @@ class McSkillNotifierApp:
         self._saving_suppressed = False
         self._save_after_id: Optional[str] = None
         self._preview_after_id: Optional[str] = None
+        self._pending_update: Optional[UpdateInfo] = None
+        self._updating = False
 
         self._history: List[HistoryEntry] = []
         self._history_filter = "Все"
@@ -327,6 +331,7 @@ class McSkillNotifierApp:
         self._poll_processes(initial=True)
         self.root.after(250, self._tick_tail)
         self.root.after(2500, self._tick_processes)
+        self.root.after(4000, lambda: self._start_update_check(silent=True))
 
     # ------------------------------------------------------------------
     # Shell Layout (Left Navigation Rail + Main Content Workspace)
@@ -1455,12 +1460,12 @@ class McSkillNotifierApp:
         self.preview_canvas = tk.Canvas(
             right,
             bg="#0C0C0D",
-            height=196,
+            height=176,
             highlightthickness=1,
             highlightbackground=CLR_BORDER,
             bd=0,
         )
-        self.preview_canvas.pack(fill="x", padx=16, pady=(0, 12))
+        self.preview_canvas.pack(fill="x", padx=16, pady=(0, 10))
         self.preview_canvas.bind("<Configure>", lambda _e: self._schedule_preview_draw())
 
         ctk.CTkButton(
@@ -1473,7 +1478,43 @@ class McSkillNotifierApp:
             text_color=CLR_BG,
             font=ctk.CTkFont(family=FONT_UI, size=13, weight="bold"),
             command=self.trigger_test_alert,
-        ).pack(fill="x", padx=16, pady=(0, 16))
+        ).pack(fill="x", padx=16, pady=(0, 14))
+
+        # Hairline divider + GitHub Updater block
+        ctk.CTkFrame(right, height=1, fg_color=CLR_BORDER, corner_radius=0).pack(
+            fill="x", padx=16, pady=(0, 12)
+        )
+
+        ctk.CTkLabel(
+            right,
+            text="Обновление с GitHub",
+            font=ctk.CTkFont(family=FONT_UI, size=14, weight="bold"),
+            text_color=CLR_TEXT,
+        ).pack(anchor="w", padx=16, pady=(0, 4))
+
+        self.lbl_update_status = ctk.CTkLabel(
+            right,
+            text=f"Версия {APP_VERSION} · актуальна",
+            font=ctk.CTkFont(family=FONT_MONO, size=12),
+            text_color=CLR_SEC,
+            anchor="w",
+        )
+        self.lbl_update_status.pack(fill="x", padx=16, pady=(0, 10))
+
+        self.btn_update_action = ctk.CTkButton(
+            right,
+            text="Проверить обновления",
+            height=32,
+            corner_radius=8,
+            fg_color=CLR_RAISED,
+            hover_color=CLR_HOVER,
+            border_width=1,
+            border_color=CLR_BORDER_STRONG,
+            text_color=CLR_TEXT,
+            font=ctk.CTkFont(family=FONT_UI, size=12),
+            command=self._on_update_button_clicked,
+        )
+        self.btn_update_action.pack(fill="x", padx=16, pady=(0, 14))
 
         return page
 
@@ -1850,6 +1891,105 @@ class McSkillNotifierApp:
     def _on_hud_setting_changed(self) -> None:
         self._save_ui_to_cfg()
         self._draw_monitor_preview()
+
+    # ------------------------------------------------------------------
+    # GitHub Updater
+    # ------------------------------------------------------------------
+    def _on_update_button_clicked(self) -> None:
+        if self._updating:
+            return
+        if self._pending_update and self._pending_update.has_update:
+            self._start_update_install(self._pending_update)
+        else:
+            self._start_update_check(silent=False)
+
+    def _start_update_check(self, silent: bool = False) -> None:
+        if self._closing or self._updating:
+            return
+        if not silent:
+            self.lbl_update_status.configure(text="Проверка GitHub…", text_color=CLR_SEC)
+            self.btn_update_action.configure(state="disabled")
+
+        def _worker() -> None:
+            info = check_for_update(APP_VERSION)
+            if not self._closing:
+                self.root.after(0, lambda: self._on_update_checked(info, silent))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_update_checked(self, info: UpdateInfo, silent: bool) -> None:
+        if self._closing or self._updating:
+            return
+        self.btn_update_action.configure(state="normal")
+        if info.error:
+            if not silent:
+                self.lbl_update_status.configure(
+                    text=f"Версия {APP_VERSION} · ошибка сети",
+                    text_color=CLR_ERR,
+                )
+            return
+
+        if info.has_update:
+            self._pending_update = info
+            self.lbl_update_status.configure(
+                text=f"Доступна v{info.latest_version} (текущая {info.current_version})",
+                text_color=CLR_ACCENT,
+            )
+            self.btn_update_action.configure(
+                text=f"Установить v{info.latest_version}",
+                fg_color=CLR_TEXT,
+                hover_color="#D4D4D8",
+                text_color=CLR_BG,
+            )
+            self._append_history_entry(
+                HistoryEntry(
+                    timestamp=time.strftime("%H:%M:%S"),
+                    kind="SYS",
+                    server="",
+                    sender="",
+                    text=f"Доступно обновление v{info.latest_version} на GitHub (вкладка «Окно и система»)",
+                    triggers=[],
+                )
+            )
+        else:
+            self._pending_update = None
+            if not silent:
+                self.lbl_update_status.configure(
+                    text=f"Версия {APP_VERSION} · установлена последняя",
+                    text_color=CLR_OK,
+                )
+
+    def _start_update_install(self, info: UpdateInfo) -> None:
+        if self._updating or not info.download_url:
+            return
+        self._updating = True
+        self.btn_update_action.configure(state="disabled", text="Загрузка…")
+        self.lbl_update_status.configure(text="Скачивание с GitHub… 0%", text_color=CLR_SEC)
+
+        def _progress(pct: int) -> None:
+            if not self._closing:
+                self.root.after(
+                    0,
+                    lambda p=pct: self.lbl_update_status.configure(
+                        text=f"Скачивание с GitHub… {p}%"
+                    ),
+                )
+
+        def _worker() -> None:
+            try:
+                download_and_launch_updater(info.download_url, progress_cb=_progress)
+                if not self._closing:
+                    self.root.after(0, self.quit_app)
+            except Exception as exc:
+                if not self._closing:
+                    self.root.after(0, lambda err=str(exc): self._on_update_failed(err))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_update_failed(self, err: str) -> None:
+        self._updating = False
+        self.btn_update_action.configure(state="normal", text="Повторить обновление")
+        self.lbl_update_status.configure(text=f"Ошибка: {err[:42]}", text_color=CLR_ERR)
 
     def _choose_wav(self) -> None:
         path = filedialog.askopenfilename(

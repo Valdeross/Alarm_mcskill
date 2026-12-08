@@ -7,6 +7,7 @@ import os
 import sys
 import tempfile
 import wave
+import zipfile
 from pathlib import Path
 
 _base_tcl = Path(sys.base_prefix) / "tcl"
@@ -32,6 +33,7 @@ from sound_player import (
     ensure_preset_wav,
     play_alert_sound,
 )
+from updater import is_newer_version, parse_update_payload, parse_version, prepare_update_from_zip
 
 
 def _peak_amplitude(wav_path: Path) -> int:
@@ -146,6 +148,38 @@ def test_warp_ad_tracker() -> None:
     ok, matched, kind = evaluate_alert(m2, cfg, warp_tracker=live_tracker)
     assert ok and kind == "TRIGGER" and any("4.4 Варп nip" in t for t in matched)
     print("test_warp_ad_tracker: OK")
+
+
+def test_updater() -> None:
+    assert parse_version("v1.0.2") == (1, 0, 2)
+    assert is_newer_version("1.0.10", "1.0.2") is True
+    assert is_newer_version("v1.0.2", "1.0.2") is False
+    assert is_newer_version("1.0.1", "1.0.2") is False
+
+    info = parse_update_payload(
+        {
+            "version": "1.0.5",
+            "download_url": "https://example.com/app.zip",
+            "notes": "Test",
+        },
+        current_version="1.0.2",
+    )
+    assert info.has_update is True and info.latest_version == "1.0.5"
+
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_path = Path(tmp)
+        zip_path = tmp_path / "release.zip"
+        with zipfile.ZipFile(zip_path, "w") as zf:
+            zf.writestr("McSkillChatTrigger/McSkillChatTrigger.exe", b"MZ")
+            zf.writestr("McSkillChatTrigger/_internal/dummy.dll", b"DLL")
+
+        install_dir = tmp_path / "install"
+        bat = prepare_update_from_zip(zip_path, install_dir, work_root=tmp_path / "work")
+        assert bat.is_file()
+        bat_txt = bat.read_text(encoding="utf-8")
+        assert "_internal" in bat_txt and "McSkillChatTrigger.exe" in bat_txt
+
+    print("test_updater: OK")
 
 
 def test_real_log_lines() -> None:
@@ -355,6 +389,7 @@ if __name__ == "__main__":
     test_chat_parsing_and_triggers()
     test_mcskill_rules_detector()
     test_warp_ad_tracker()
+    test_updater()
     test_real_log_lines()
     test_config_migration_and_sounds()
     test_process_watcher()

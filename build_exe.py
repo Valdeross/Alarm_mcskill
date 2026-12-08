@@ -49,6 +49,8 @@ if "%USER_DIR%"=="" (
 
 :do_install
 taskkill /F /IM McSkillChatTrigger.exe >nul 2>&1
+ping -n 2 127.0.0.1 >nul
+if exist "%TARGET_DIR%\_internal" rmdir /S /Q "%TARGET_DIR%\_internal" >nul 2>&1
 if not exist "%TARGET_DIR%" mkdir "%TARGET_DIR%"
 xcopy /E /I /Y "%SRC_DIR%\*" "%TARGET_DIR%\" >nul
 

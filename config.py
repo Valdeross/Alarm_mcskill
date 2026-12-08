@@ -9,6 +9,9 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List
 
+APP_VERSION = "1.0.2"
+GITHUB_REPO = "Valdeross/Alarm_mcskill"
+
 
 def _resolve_app_dir() -> Path:
     """Resolve writable data directory (%LOCALAPPDATA% by default when frozen)."""
