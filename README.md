@@ -4,7 +4,7 @@
 
 ## Скачать и запустить (Windows 10 / 11, без установки Python)
 
-**[Скачать McSkillChatTrigger_Release.zip (v1.2.0, ~31 МБ)](https://github.com/Valdeross/Alarm_mcskill/raw/main/release/McSkillChatTrigger_Release.zip)**
+**[Скачать McSkillChatTrigger_Release.zip (v1.0.1, ~31 МБ)](https://github.com/Valdeross/Alarm_mcskill/raw/main/release/McSkillChatTrigger_Release.zip)**
 
 1. Скачайте и распакуйте `McSkillChatTrigger_Release.zip`.
 2. Запустите **`Install.bat`** (или сразу `McSkillChatTrigger\McSkillChatTrigger.exe`, если не нужна установка).
