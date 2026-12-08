@@ -57,6 +57,7 @@ from config import (
 )
 from hud_popup import HudPopupManager, PopupPayload
 from process_watcher import ProcessState, inspect_runtime, launch_mcskill
+from rules_detector import WarpAdTracker
 from sound_player import compute_effective_volume, play_alert_sound, play_preset
 
 MUTEX_NAME = "Local\\McSkillChatNotifierMutex"
@@ -278,6 +279,7 @@ class McSkillNotifierApp:
     def __init__(self) -> None:
         self.cfg: NotifierConfig = load_config()
         self.tailer = LogTailer()
+        self.warp_tracker = WarpAdTracker()
         self.proc_state: Optional[ProcessState] = None
         self.paused = False
         self._closing = False
@@ -908,14 +910,26 @@ class McSkillNotifierApp:
             command=self._save_ui_to_cfg,
         ).pack(anchor="w", padx=16, pady=(0, 6))
 
+        rules_row = ctk.CTkFrame(flt_card, fg_color="transparent")
+        rules_row.pack(fill="x", padx=16, pady=(0, 6))
+
         self.var_mcskill_caps = ctk.BooleanVar(value=False)
         ctk.CTkSwitch(
-            flt_card,
-            text="Отслеживать КАПС в чате (правило 4.1)",
+            rules_row,
+            text="Капс в чате (4.1)",
             progress_color=CLR_ACCENT,
             variable=self.var_mcskill_caps,
             command=self._save_ui_to_cfg,
-        ).pack(anchor="w", padx=16, pady=(0, 6))
+        ).pack(side="left", padx=(0, 18))
+
+        self.var_warp_ad = ctk.BooleanVar(value=True)
+        ctk.CTkSwitch(
+            rules_row,
+            text="Реклама варпов чаще 10 мин (4.4)",
+            progress_color=CLR_ACCENT,
+            variable=self.var_warp_ad,
+            command=self._save_ui_to_cfg,
+        ).pack(side="left")
 
         self.var_ignore_own = ctk.BooleanVar(value=True)
         ctk.CTkSwitch(
@@ -1627,6 +1641,7 @@ class McSkillNotifierApp:
             self.var_global_local.set(c.global_local_triggers_enabled)
             self.var_mcskill_rules.set(c.mcskill_rules_enabled)
             self.var_mcskill_caps.set(c.mcskill_caps_enabled)
+            self.var_warp_ad.set(c.warp_ad_enabled)
             self.var_ignore_own.set(c.ignore_own_messages)
             self.var_only_java.set(c.only_when_java_running)
             self.var_use_regex.set(c.use_regex)
@@ -1690,6 +1705,7 @@ class McSkillNotifierApp:
         c.global_local_triggers_enabled = bool(self.var_global_local.get())
         c.mcskill_rules_enabled = bool(self.var_mcskill_rules.get())
         c.mcskill_caps_enabled = bool(self.var_mcskill_caps.get())
+        c.warp_ad_enabled = bool(self.var_warp_ad.get())
         c.ignore_own_messages = bool(self.var_ignore_own.get())
         c.only_when_java_running = bool(self.var_only_java.get())
         c.use_regex = bool(self.var_use_regex.get())
@@ -1919,7 +1935,9 @@ class McSkillNotifierApp:
 
     def _handle_chat_message(self, msg: ChatMessage) -> None:
         active_nick = self.proc_state.detected_nick if self.proc_state else ""
-        should_notify, matched, alert_kind = evaluate_alert(msg, self.cfg, active_nick)
+        should_notify, matched, alert_kind = evaluate_alert(
+            msg, self.cfg, active_nick, warp_tracker=self.warp_tracker
+        )
         if not should_notify:
             return
 

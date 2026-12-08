@@ -15,7 +15,7 @@ from config import (
     NotifierConfig,
     RANK_GLYPHS,
 )
-from rules_detector import detect_mcskill_violations
+from rules_detector import WarpAdTracker, detect_mcskill_violations
 
 _TIME_RE = re.compile(r"^\[(?:\d{2}[^\s\]]+\s+)?(\d{2}:\d{2}:\d{2})(?:\.\d+)?\]")
 _CHAT_SPLIT = "[CHAT] "
@@ -247,6 +247,7 @@ def evaluate_alert(
     msg: ChatMessage,
     cfg: NotifierConfig,
     active_nick: str = "",
+    warp_tracker: Optional[WarpAdTracker] = None,
 ) -> Tuple[bool, List[str], str]:
     """
     Decide whether msg triggers an alert.
@@ -264,7 +265,16 @@ def evaluate_alert(
     matched = find_trigger_matches(msg, cfg)
     rule_hits: List[str] = []
     if cfg.mcskill_rules_enabled:
-        rule_hits = detect_mcskill_violations(msg.text, check_caps=cfg.mcskill_caps_enabled)
+        rule_hits.extend(detect_mcskill_violations(msg.text, check_caps=cfg.mcskill_caps_enabled))
+
+    if cfg.warp_ad_enabled and warp_tracker is not None and msg.channel in ("GLOBAL", "LOCAL"):
+        warp_hit = warp_tracker.check_message(
+            msg.sender,
+            msg.text,
+            cooldown_sec=float(cfg.warp_ad_cooldown_min * 60),
+        )
+        if warp_hit:
+            rule_hits.append(warp_hit)
 
     combined = list(dict.fromkeys(matched + rule_hits))
 

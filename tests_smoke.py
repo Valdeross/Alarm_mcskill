@@ -25,7 +25,7 @@ from chat_parser import LogTailer, evaluate_alert, parse_chat_line
 from config import NotifierConfig, SOUND_PRESETS
 from hud_popup import HudPopupManager, PopupPayload
 from process_watcher import inspect_runtime
-from rules_detector import detect_mcskill_violations
+from rules_detector import WarpAdTracker, detect_mcskill_violations, extract_warp_ad
 from sound_player import (
     _prepare_scaled_custom_wav,
     compute_effective_volume,
@@ -112,6 +112,40 @@ def test_mcskill_rules_detector() -> None:
     ok, matched, kind = evaluate_alert(msg, cfg)
     assert ok and kind == "TRIGGER" and "RMT / Реал" in matched
     print("test_mcskill_rules_detector: OK")
+
+
+def test_warp_ad_tracker() -> None:
+    line1 = "[08дек.2026 16:20:00.000] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [System] [CHAT] \ua402 [s6] \ua454 selgame »  warp tp nip / предметы"
+    line2 = "[08дек.2026 16:23:05.000] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [System] [CHAT] \ua402 [s6] \ua454 selgame »  на /warp tp nip можешь"
+    line3 = "[08дек.2026 16:23:20.000] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [System] [CHAT] \ua402 [s7] \ua406 S0VA448 » /warp tp sova"
+
+    m1 = parse_chat_line(line1)
+    m2 = parse_chat_line(line2)
+    m3 = parse_chat_line(line3)
+    assert m1 is not None and m2 is not None and m3 is not None
+    assert extract_warp_ad(m1.text) == "nip"
+    assert extract_warp_ad(m2.text) == "nip"
+    assert extract_warp_ad(m3.text) == "sova"
+    assert extract_warp_ad("/warp tp mining") is None
+
+    tracker = WarpAdTracker()
+    # t=0: first ad by selgame -> allowed
+    assert tracker.check_message(m1.sender, m1.text, cooldown_sec=600.0, now=1000.0) is None
+    # t=185s: repeat ad by selgame (< 10 min) -> triggers violation
+    hit = tracker.check_message(m2.sender, m2.text, cooldown_sec=600.0, now=1185.0)
+    assert hit is not None and "4.4 Варп nip" in hit and "3м05с" in hit
+    # t=200s: first ad by S0VA448 -> allowed (separate player cooldown)
+    assert tracker.check_message(m3.sender, m3.text, cooldown_sec=600.0, now=1200.0) is None
+    # t=610s after first ad: selgame cooldown expired -> allowed
+    assert tracker.check_message(m1.sender, m1.text, cooldown_sec=600.0, now=1610.0) is None
+
+    # Full evaluate_alert integration
+    cfg = NotifierConfig(warp_ad_enabled=True, warp_ad_cooldown_min=10, global_local_triggers_enabled=False)
+    live_tracker = WarpAdTracker()
+    assert evaluate_alert(m1, cfg, warp_tracker=live_tracker)[0] is False
+    ok, matched, kind = evaluate_alert(m2, cfg, warp_tracker=live_tracker)
+    assert ok and kind == "TRIGGER" and any("4.4 Варп nip" in t for t in matched)
+    print("test_warp_ad_tracker: OK")
 
 
 def test_real_log_lines() -> None:
@@ -289,6 +323,7 @@ def test_redesigned_ui() -> None:
 if __name__ == "__main__":
     test_chat_parsing_and_triggers()
     test_mcskill_rules_detector()
+    test_warp_ad_tracker()
     test_real_log_lines()
     test_config_migration_and_sounds()
     test_process_watcher()

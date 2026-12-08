@@ -153,6 +153,8 @@ class NotifierConfig:
     use_regex: bool = False
     mcskill_rules_enabled: bool = True
     mcskill_caps_enabled: bool = False
+    warp_ad_enabled: bool = True
+    warp_ad_cooldown_min: int = 10
     ignore_own_messages: bool = True
     player_nick: str = ""
 
@@ -198,6 +200,7 @@ class NotifierConfig:
             data[vol_key] = max(0, min(100, int(data[vol_key])))
 
         data["sound_cooldown_sec"] = max(0.0, min(10.0, float(data["sound_cooldown_sec"])))
+        data["warp_ad_cooldown_min"] = max(1, min(60, int(data["warp_ad_cooldown_min"])))
         data["popup_duration_sec"] = max(2.0, min(15.0, float(data["popup_duration_sec"])))
         data["popup_opacity"] = max(0.65, min(1.0, float(data["popup_opacity"])))
         if data["popup_corner"] not in CORNER_LABELS:

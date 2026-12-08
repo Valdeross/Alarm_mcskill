@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import re
-from typing import List, Pattern, Tuple
+import time
+from typing import Dict, List, Optional, Pattern, Tuple
 
 _WB_L = r"(?<![а-яёa-z0-9])"
 _WB_R = r"(?![а-яёa-z0-9])"
@@ -240,3 +241,71 @@ def detect_mcskill_violations(text: str, check_caps: bool = False) -> List[str]:
         violations.append("4.1 Капс")
 
     return violations
+
+
+_RE_WARP_AD = re.compile(
+    r"(?<![а-яёa-z0-9])(?:/?warp\s+(?:tp\s+)?([a-z0-9_-]{2,32})|варп\s+(?:тп\s+)?([a-z0-9а-яё_-]{2,32}))(?![а-яёa-z0-9])",
+    re.IGNORECASE | re.UNICODE,
+)
+_IGNORED_WARPS = {
+    "mining",
+    "end",
+    "nether",
+    "spawn",
+    "pvp",
+    "arena",
+    "list",
+    "info",
+    "help",
+    "create",
+    "delete",
+    "set",
+}
+
+
+def extract_warp_ad(text: str) -> Optional[str]:
+    """Extract warp name from chat warp advertisement, or None if not a player warp ad."""
+    if not text:
+        return None
+    m = _RE_WARP_AD.search(text)
+    if not m:
+        return None
+    warp_name = (m.group(1) or m.group(2) or "").strip()
+    if not warp_name or warp_name.lower() in _IGNORED_WARPS:
+        return None
+    return warp_name
+
+
+class WarpAdTracker:
+    """Tracks per-player warp advertisements and flags repeats faster than cooldown_sec."""
+
+    def __init__(self) -> None:
+        self._last_ad_time: Dict[str, float] = {}
+
+    def check_message(
+        self,
+        sender: str,
+        text: str,
+        cooldown_sec: float = 600.0,
+        now: Optional[float] = None,
+    ) -> Optional[str]:
+        warp_name = extract_warp_ad(text)
+        if not warp_name:
+            return None
+
+        key = sender.strip().lower()
+        if not key:
+            return None
+
+        ts = time.monotonic() if now is None else now
+        prev = self._last_ad_time.get(key)
+        if prev is None or (ts - prev) >= cooldown_sec:
+            self._last_ad_time[key] = ts
+            return None
+
+        elapsed = max(0, int(round(ts - prev)))
+        mins, secs = divmod(elapsed, 60)
+        elapsed_str = f"{mins}м{secs:02d}с" if mins else f"{secs}с"
+        limit_min = max(1, int(round(cooldown_sec / 60.0)))
+        return f"4.4 Варп {warp_name} ({elapsed_str} < {limit_min}м)"
+
