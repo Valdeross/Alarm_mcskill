@@ -76,9 +76,16 @@ def test_chat_parsing_and_triggers() -> None:
 
 
 def test_mcskill_rules_detector() -> None:
-    # Rule 4.2 & project violation positive matches
+    # Rule 4.2 direct, veiled profanity, translit, ban-words & project violations
     assert "4.2 Мат" in detect_mcskill_violations("ну ты и блять дурак")
     assert "4.2 Мат" in detect_mcskill_violations("пошел нах, xуйня полная")
+    assert "4.2 Мат" in detect_mcskill_violations("х.у.й знает что там")
+    assert "4.2 Мат" in detect_mcskill_violations("б л я т ь опять лаги")
+    assert "4.2 Мат" in detect_mcskill_violations("п*з*д*ц что за дела")
+    assert "4.2 Мат" in detect_mcskill_violations("бллляяять упал в лаву")
+    assert "4.2 Мат" in detect_mcskill_violations("ну збс, епта, blyat pizdec")
+    assert "4.2 Банворд" in detect_mcskill_violations("ты п*др и даун")
+    assert "4.2 Банворд" in detect_mcskill_violations("nigger faggot ниггер чурка хохол")
     assert "4.2 Оскорбление" in detect_mcskill_violations("мамке привет передавай, дебил")
     assert "4.2 Угрозы" in detect_mcskill_violations("вычислю по айпи и убью в реале")
     assert "4.2 Политика/Розжиг" in detect_mcskill_violations("слава украине 1488")
@@ -93,6 +100,8 @@ def test_mcskill_rules_detector() -> None:
         "куплю 64к предметную ячейку за эмы",
         "3 на рассол, 1 на литий — материя пойдёт быстро",
         "хлеб и небо тебе в помощь, построй корабль",
+        "сабля, команда, книга, ребенок, руки чмокал — все слова нормальные",
+        "бп, хз, блин, фиг — не должны триггерить 4.2",
         "правила читай на https://mcskill.net/rules",
         "сколько тепловых испарителей надо чтобы норм по литию было?",
     ]

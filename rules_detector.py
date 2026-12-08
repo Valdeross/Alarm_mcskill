@@ -1,4 +1,4 @@
-"""McSkill rule 4.2 & project-wide chat violation detector."""
+"""McSkill rule 4.2, veiled profanity, ban-words, and project violation detector."""
 
 from __future__ import annotations
 
@@ -20,54 +20,146 @@ def _sub(patterns: List[str]) -> Pattern[str]:
     return re.compile(f"(?:{joined})", re.IGNORECASE | re.UNICODE)
 
 
-# Homoglyph normalization for veiled Russian profanity (e.g. xуй, 6ля, п*зда)
+# Homoglyph & common leetspeak map for veiled Russian profanity / ban-words
 _HOMOGLYPHS = str.maketrans({
     "a": "а",
+    "b": "б",
     "e": "е",
+    "k": "к",
+    "m": "м",
+    "h": "н",
     "o": "о",
     "p": "р",
     "c": "с",
+    "t": "т",
     "y": "у",
     "x": "х",
-    "k": "к",
-    "m": "м",
-    "t": "т",
+    "u": "у",
+    "n": "п",
+    "r": "г",
     "6": "б",
     "3": "з",
+    "0": "о",
     "@": "а",
+    "$": "с",
 })
 
-# 4.2 Profanity / veiled profanity (carefully bounded to prevent false positives)
+# Collapse 3+ consecutive single-letter tokens (e.g. "х у й" -> "хуй", "б л я т ь" -> "блять")
+_RE_SPACED_LETTERS = re.compile(
+    r"(?<![а-яёa-z0-9])(?:[а-яёa-z0-9*]\s+){2,}[а-яёa-z0-9*](?![а-яёa-z0-9])",
+    re.IGNORECASE | re.UNICODE,
+)
+# Strip punctuation/masking symbols inside tokens (e.g. "х.у.й", "п*з*д*ц")
+_RE_INWORD_MASK = re.compile(r"(?<=[а-яёa-z0-9])[*._\-!#|/\\~]+(?=[а-яёa-z0-9])", re.IGNORECASE | re.UNICODE)
+_RE_REPEAT_CHARS = re.compile(r"([а-яёa-z])\1{2,}", re.IGNORECASE | re.UNICODE)
+
+
+def _build_norm_variants(raw: str) -> Tuple[str, str]:
+    """
+    Build normalized copies for anti-bypass checks:
+    1. homoglyph_norm: lowercase + homoglyphs + repeat collapse ("бллляять" -> "блять")
+    2. deobfuscated: homoglyph_norm + spaced single letters + in-word symbol removal
+    """
+    low = raw.lower()
+    homo = _RE_REPEAT_CHARS.sub(r"\1", low.translate(_HOMOGLYPHS))
+
+    deobf = _RE_SPACED_LETTERS.sub(lambda m: re.sub(r"\s+", "", m.group(0)), homo)
+    deobf = _RE_INWORD_MASK.sub("", deobf)
+    deobf = _RE_REPEAT_CHARS.sub(r"\1", deobf)
+    return homo, deobf
+
+
+# 4.2 Profanity, veiled profanity & translit
 _RE_PROFANITY = _wb([
-    r"бля(?:т|ть|д|дь|дств|дин|дун|ха)[а-яё]*",
-    r"б[*_.\-\s]+л[*_.\-\s]*я[а-яё]*",
-    r"х[*_.\-\s]*у[*_.\-\s]*[йяеюи][а-яё]*",
-    r"(?:на|по|за|от|до|с|ни|о|а|рас)?ху[йяеюи][а-яё]*",
-    r"нах",
-    r"пох",
-    r"п[*_.\-\s]*[иi1*]+[*_.\-\s]*з[*_.\-\s]*д[а-яё]*",
-    r"(?:о|до|за|при|про|рас|с|под)?пизд[а-яё]*",
+    # Direct & morphological Russian profanity
+    r"бля(?:т|ть|д|дь|дств|дин|дун|ха|тск|дск)?[а-яё]*",
+    r"бл[яеэ]т?[ьъ]?",
+    r"мля(?:ть|д)?",
+    r"лять",
+    r"б[*_.\-]?я(?:ть|дь)?",
+    r"(?:на|по|за|от|до|с|ни|о|а|рас|в)?ху[йяеюийл][а-яё]*",
+    r"хули",
+    r"х[*_.\-]?[йяею]",
+    r"нах(?:уй|ер|рен)?",
+    r"пох(?:уй|ер)?",
+    r"(?:о|а|до|за|при|про|рас|с|под)?пизд[а-яё]*",
+    r"п[*_.\-]?зд(?:ец|ц|а|юк|абол)?",
     r"пздц?",
-    r"(?:за|от|у|до|вы|по|про|на|с|вз|долбо)?еб(?:а|ал|ан|ат|ать|ут|уч|лан|ну|ош|ыш|ень)[а-яё]*",
-    r"е[*_.\-\s]*б[*_.\-\s]*[аиуео][а-яё]*",
+    r"(?:за|от|у|до|вы|по|про|на|с|вз|долбо|раз|об)?[еёи]б(?:а|ал|ан|ат|ать|ут|уч|лан|ну|ош|ыш|ень|у|ись)[а-яё]*",
     r"(?:с|вы|до|за|от)?ъ?ебис[ья]",
-    r"пид[оа]?р[а-яё]*",
-    r"педик[а-яё]*",
-    r"г[ао]ндон[а-яё]*",
-    r"шлюх[а-яё]*",
+    r"[её]пт[ау]?",
+    r"збс",
+    r"заеб[а-яё]*",
+    r"оху[еи][а-яё]*",
+    r"аху[еи][а-яё]*",
+    r"длб",
+    r"сцк",
     r"суч?(?:ка|ки|ку|кой|ара|ар[аы]|ь[ея])[а-яё]*",
-    r"муд(?:ак|ил|ло|ачь[её])[а-яё]*",
+    r"сук[аиу]",
+    r"с[*_.\-]?к[аиу]",
+    r"муд(?:ак|ил|ло|ачь[её]|озвон)[а-яё]*",
     r"мраз[ьи][а-яё]*",
     r"выбляд[оа]?к[а-яё]*",
     r"ублюд[оа]?к[а-яё]*",
     r"залуп[а-яё]*",
     r"дроч[иуа][а-яё]*",
+    r"манд[ауые][а-яё]*",
+    r"елд[ауы]",
+    r"шмар[ауы]",
+    r"шалав[ауы]",
+    r"шлюх[а-яё]*",
+    r"г[ао]ндон[а-яё]*",
     r"конч[ае][нл][а-яё]*",
-    r"fuck[a-z]*",
+    r"пиздабол[а-яё]*",
+    # Translit & English profanity
+    r"blya(?:t|d)?[a-z]*",
+    r"pizd(?:ec|a|yuk)?[a-z]*",
+    r"nahu[iy][a-z]*",
+    r"pohu[iy][a-z]*",
+    r"eb(?:lan|al|at|an|uch)[a-z]*",
+    r"dolbo[e]?b[a-z]*",
+    r"cyka",
+    r"suka",
+    r"f[*_.\-]?c?k[a-z]*",
     r"bitch[a-z]*",
-    r"shit[a-z]*",
+    r"sh[i1]t[a-z]*",
     r"whore[a-z]*",
-    r"faggot[a-z]*",
+    r"stfu",
+])
+
+# 4.2 Ban-words / Slurs (RU + EN + veiled forms)
+_RE_BANWORDS = _wb([
+    r"пид[оа]?р(?:ас|асы|асина|ок|ик|ня)?[а-яё]*",
+    r"п[*_.\-]?д[оа]?р[а-яё]*",
+    r"педик[а-яё]*",
+    r"гомик[а-яё]*",
+    r"p[i1]d[oa]r[a-z]*",
+    r"fagg?(?:ot|s)?",
+    r"нигг?ер[а-яё]*",
+    r"ниг[ауе][а-яё]*",
+    r"негр[а-яё]*",
+    r"н[*_.\-]?г(?:р|ер|га)[а-яё]*",
+    r"n[i1]gg?(?:er|a|as|ers)",
+    r"даун[а-яё]*",
+    r"аутист[а-яё]*",
+    r"retar[dt][a-z]*",
+    r"хох[оа]?л[а-яё]*",
+    r"х[*_.\-]?х[оа]?л[а-яё]*",
+    r"кацап[а-яё]*",
+    r"москал[ьи][а-яё]*",
+    r"чурк[аиу][а-яё]*",
+    r"чурбан[а-яё]*",
+    r"ч[*_.\-]?рк[аиу]",
+    r"хач[аиу]?",
+    r"жид[ауыов]*",
+    r"рашист[а-яё]*",
+    r"укроп[а-яё]*",
+    r"черножоп[а-яё]*",
+    r"узкоглаз[а-яё]*",
+    r"спидозн[а-яё]*",
+    r"куколд[а-яё]*",
+    r"инцел[а-яё]*",
+    r"симп[а-яё]*",
 ])
 
 # 4.2 Direct insults & family insults
@@ -75,12 +167,10 @@ _RE_INSULT = _wb([
     r"мамк[уеаой][а-яё]*",
     r"мать\s+(?:твою|сдохла|еб[а-яё]*|шлюх[а-яё]*)",
     r"мамашу",
-    r"сын\s+(?:шлюхи|собаки|дерьма|бляди|твари)",
+    r"сын\s+(?:шлюхи|собаки|дерьма|бляди|твари|шалавы)",
     r"дебил[а-яё]*",
-    r"даун[а-яё]*",
-    r"аутист[а-яё]*",
     r"долб[ао][её]б[а-яё]*",
-    r"чмо(?:шник)?[а-яё]*",
+    r"чмо(?:шник[а-яё]*)?",
     r"твар[ьи][а-яё]*",
     r"урод[а-яё]*",
     r"дегенерат[а-яё]*",
@@ -95,6 +185,8 @@ _RE_INSULT = _wb([
     r"животн(?:ое|ые)",
     r"обмуд[оа]?к[а-яё]*",
     r"бездар[ьн][а-яё]*",
+    r"выродок[а-яё]*",
+    r"скотин[ауы]",
 ])
 
 # 4.2 Real-life threats, doxxing, suicide encouragement
@@ -113,7 +205,7 @@ _RE_THREATS = _wb([
     r"kys",
 ])
 
-# 4.2 Politics, extremism, Nazism, slurs
+# 4.2 Politics & extremism
 _RE_POLITICS_HATE = _wb([
     r"гитлер[а-яё]*",
     r"зиг\s*хайль",
@@ -121,15 +213,6 @@ _RE_POLITICS_HATE = _wb([
     r"фашист[а-яё]*",
     r"свастик[а-яё]*",
     r"1488",
-    r"хох[о]?л[а-яё]*",
-    r"кацап[а-яё]*",
-    r"чурк[аиу][а-яё]*",
-    r"хач[аиу]?",
-    r"нигг?ер[а-яё]*",
-    r"негр[а-яё]*",
-    r"жид[ауыов]*",
-    r"рашист[а-яё]*",
-    r"укроп[а-яё]*",
     r"путин[а-яё]*",
     r"зеленск[а-яё]*",
     r"слава\s+украин[еи]",
@@ -195,6 +278,7 @@ _RE_ALLOWED_DOMAIN = re.compile(r"mcskill\.(?:net|ru)", re.IGNORECASE)
 
 _RULE_CHECKS: List[Tuple[str, Pattern[str], bool]] = [
     ("4.2 Мат", _RE_PROFANITY, True),
+    ("4.2 Банворд", _RE_BANWORDS, True),
     ("4.2 Оскорбление", _RE_INSULT, True),
     ("4.2 Угрозы", _RE_THREATS, False),
     ("4.2 Политика/Розжиг", _RE_POLITICS_HATE, False),
@@ -214,20 +298,20 @@ def _has_excessive_caps(text: str) -> bool:
 
 def detect_mcskill_violations(text: str, check_caps: bool = False) -> List[str]:
     """
-    Scan chat message text for McSkill 4.2 and project-wide rule violations.
-    Returns a deduplicated list of violated rule tags.
+    Scan chat message text for McSkill 4.2, veiled profanity, ban-words,
+    and project-wide rule violations.
     """
     if not text or not text.strip():
         return []
 
     raw = text.strip()
-    normalized = raw.lower().translate(_HOMOGLYPHS)
+    homo, deobf = _build_norm_variants(raw)
     violations: List[str] = []
 
-    for label, pattern, check_homoglyphs in _RULE_CHECKS:
+    for label, pattern, check_veiled in _RULE_CHECKS:
         if pattern.search(raw):
             violations.append(label)
-        elif check_homoglyphs and pattern.search(normalized):
+        elif check_veiled and (pattern.search(homo) or pattern.search(deobf)):
             violations.append(label)
 
     # Check third-party links (4.2 advertising)
@@ -308,4 +392,3 @@ class WarpAdTracker:
         elapsed_str = f"{mins}м{secs:02d}с" if mins else f"{secs}с"
         limit_min = max(1, int(round(cooldown_sec / 60.0)))
         return f"4.4 Варп {warp_name} ({elapsed_str} < {limit_min}м)"
-
