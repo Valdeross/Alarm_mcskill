@@ -15,7 +15,7 @@ from config import (
     NotifierConfig,
     RANK_GLYPHS,
 )
-from rules_detector import WarpAdTracker, detect_mcskill_violations
+from rules_detector import WarpAdTracker, detect_mcskill_violations, has_excessive_caps
 
 _TIME_RE = re.compile(r"^\[(?:\d{2}[^\s\]]+\s+)?(\d{2}:\d{2}:\d{2})(?:\.\d+)?\]")
 _CHAT_SPLIT = "[CHAT] "
@@ -265,7 +265,9 @@ def evaluate_alert(
     matched = find_trigger_matches(msg, cfg)
     rule_hits: List[str] = []
     if cfg.mcskill_rules_enabled:
-        rule_hits.extend(detect_mcskill_violations(msg.text, check_caps=cfg.mcskill_caps_enabled))
+        rule_hits.extend(detect_mcskill_violations(msg.text, check_caps=False))
+    if cfg.mcskill_caps_enabled and has_excessive_caps(msg.text):
+        rule_hits.append("4.1 Капс")
 
     if cfg.warp_ad_enabled and warp_tracker is not None and msg.channel in ("GLOBAL", "LOCAL"):
         warp_hit = warp_tracker.check_message(
@@ -310,12 +312,14 @@ class LogTailer:
         self.current_path: Optional[Path] = None
         self._offset: int = 0
         self._partial: str = ""
+        self._file_sig: Optional[Tuple[int, int]] = None
 
     def attach(self, log_path: Optional[Path], from_end: bool = True) -> None:
         if log_path is None:
             self.current_path = None
             self._offset = 0
             self._partial = ""
+            self._file_sig = None
             return
 
         if self.current_path == log_path:
@@ -323,9 +327,12 @@ class LogTailer:
 
         self.current_path = log_path
         self._partial = ""
-        if from_end and log_path.is_file():
+        self._file_sig = None
+        if log_path.is_file():
             try:
-                self._offset = log_path.stat().st_size
+                st = log_path.stat()
+                self._file_sig = (st.st_ino, st.st_ctime_ns)
+                self._offset = st.st_size if from_end else 0
             except OSError:
                 self._offset = 0
         else:
@@ -336,14 +343,18 @@ class LogTailer:
             return []
 
         try:
-            size = self.current_path.stat().st_size
+            st = self.current_path.stat()
         except OSError:
             return []
 
-        # Handle game restart / log truncation
-        if size < self._offset:
+        size = st.st_size
+        sig = (st.st_ino, st.st_ctime_ns)
+
+        # Handle game restart / log replacement / log truncation
+        if (self._file_sig is not None and sig != self._file_sig) or size < self._offset:
             self._offset = 0
             self._partial = ""
+        self._file_sig = sig
 
         if size == self._offset:
             return []

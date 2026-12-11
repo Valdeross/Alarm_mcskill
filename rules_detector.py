@@ -288,12 +288,38 @@ _RULE_CHECKS: List[Tuple[str, Pattern[str], bool]] = [
 ]
 
 
-def _has_excessive_caps(text: str) -> bool:
-    letters = [ch for ch in text if ch.isalpha()]
-    if len(letters) < 8:
+_SAFE_CAPS_ACRONYMS = {
+    "AFK", "PVP", "PVE", "TPS", "FPS", "PING", "VIP", "PRO", "MOD", "GM", "GD",
+    "AE2", "IC2", "RF", "EU", "ME", "XP", "HP", "MP", "ID", "IP", "PC", "GPU",
+    "CPU", "RAM", "SSD", "RTX", "GTX", "AMD", "RGB", "GG", "GL", "HF", "OK",
+    "XD", "LOL", "KEK", "WTF", "OMG", "LMAO", "ROFL", "ASAP", "FAQ", "URL",
+    "HTTP", "HTTPS", "HTML", "JSON", "JAVA", "UUID",
+    "МЭ", "ИК", "РФ", "ЕУ", "ТПС", "ФПС", "АФК", "ПВП", "ПВЕ", "ГГ", "ХЗ",
+    "СПС", "ПЖ", "КД", "ХП", "ЛС", "ЧК", "БП", "ВТФ", "ЛОЛ", "КЕК", "СССР",
+    "ВИП", "ПРО",
+}
+_RE_CAPS_STRIP = re.compile(r"https?://\S+|/warp\s+(?:tp\s+)?\S+|/\S+", re.IGNORECASE)
+_RE_CAPS_TOKENS = re.compile(r"[А-ЯЁа-яёA-Za-z0-9]+")
+
+
+def has_excessive_caps(text: str) -> bool:
+    """Detect McSkill 4.1 excessive caps while ignoring URLs, commands, and safe acronyms."""
+    if not text:
+        return False
+    cleaned = _RE_CAPS_STRIP.sub("", text)
+    tokens = _RE_CAPS_TOKENS.findall(cleaned)
+    filtered = [tok for tok in tokens if tok.upper() not in _SAFE_CAPS_ACRONYMS]
+    letters = [ch for ch in "".join(filtered) if ch.isalpha()]
+    if len(letters) < 4:
         return False
     upper_count = sum(1 for ch in letters if ch.isupper())
-    return (upper_count / len(letters)) >= 0.75
+    ratio = upper_count / len(letters)
+    if len(letters) < 8:
+        return upper_count >= 4 and ratio >= 0.75
+    return ratio >= 0.60
+
+
+_has_excessive_caps = has_excessive_caps
 
 
 def detect_mcskill_violations(text: str, check_caps: bool = False) -> List[str]:
@@ -321,7 +347,7 @@ def detect_mcskill_violations(text: str, check_caps: bool = False) -> List[str]:
             violations.append("4.2 Реклама/Ссылка")
             break
 
-    if check_caps and _has_excessive_caps(raw):
+    if check_caps and has_excessive_caps(raw):
         violations.append("4.1 Капс")
 
     return violations

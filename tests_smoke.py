@@ -94,6 +94,11 @@ def test_mcskill_rules_detector() -> None:
     assert "Читы / Дюп" in detect_mcskill_violations("кто знает рабочий дюп и киллауру?")
     assert "4.2 Реклама/Ссылка" in detect_mcskill_violations("заходите все на discord.gg/abc123")
     assert "4.1 Капс" in detect_mcskill_violations("ПРОДАМ ПАНЕЛИ НА ВАРПЕ", check_caps=True)
+    assert "4.1 Капс" in detect_mcskill_violations("ЖОПА", check_caps=True)
+    su_hits = detect_mcskill_violations("СУЧАРА", check_caps=True)
+    assert "4.2 Мат" in su_hits and "4.1 Капс" in su_hits
+    assert "4.1 Капс" in detect_mcskill_violations("ВИАЙПИ", check_caps=True)
+    assert "4.1 Капс" in detect_mcskill_violations("ПРИВЕТ ВСЕМ как дела РЕБЯТА", check_caps=True)
 
     # Zero false positives on normal Minecraft / Russian chat
     clean_samples = [
@@ -104,6 +109,11 @@ def test_mcskill_rules_detector() -> None:
         "бп, хз, блин, фиг — не должны триггерить 4.2",
         "правила читай на https://mcskill.net/rules",
         "сколько тепловых испарителей надо чтобы норм по литию было?",
+        "AFK",
+        "PVP AE2 TPS",
+        "KitKat332",
+        "/warp SHOP",
+        "https://MCSKILL.NET/TEST",
     ]
     for sample in clean_samples:
         hits = detect_mcskill_violations(sample, check_caps=True)
@@ -122,6 +132,20 @@ def test_mcskill_rules_detector() -> None:
     assert msg is not None
     ok, matched, kind = evaluate_alert(msg, cfg)
     assert ok and kind == "TRIGGER" and "RMT / Реал" in matched
+
+    # Decoupled 4.1 caps toggle works even when mcskill_rules_enabled=False
+    caps_cfg = NotifierConfig(
+        global_local_triggers_enabled=False,
+        mcskill_rules_enabled=False,
+        mcskill_caps_enabled=True,
+        ignore_own_messages=True,
+        player_nick="Valderis",
+    )
+    caps_global = "[11дек.2026 20:36:15.299] [Render thread/INFO] [net.minecraft.client.gui.components.ChatComponent/]: [System] [CHAT] \ua402 [s1] \ua446 Violator » КУПЛЮ ПРОДАМ"
+    caps_msg = parse_chat_line(caps_global)
+    assert caps_msg is not None
+    ok_caps, matched_caps, kind_caps = evaluate_alert(caps_msg, caps_cfg)
+    assert ok_caps and kind_caps == "TRIGGER" and "4.1 Капс" in matched_caps
     print("test_mcskill_rules_detector: OK")
 
 

@@ -1,5 +1,5 @@
 {
-  "version": "1.0.3",
+  "version": "1.0.4",
   "download_url": "https://github.com/Valdeross/Alarm_mcskill/raw/main/release/McSkillChatTrigger_Release.zip",
-  "notes": "Расширенный детектор 4.2: завуалированный мат, транслит и банворды"
+  "notes": "Исправлен детектор капса (4.1), отвязан от 4.2, улучшена ротация логов"
 }
