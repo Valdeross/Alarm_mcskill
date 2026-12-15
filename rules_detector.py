@@ -1,27 +1,25 @@
-"""McSkill rule 4.2, veiled profanity, ban-words, and project violation detector."""
+"""McSkill rule 4.2, veiled profanity, ban-words, and hot-reloadable trigger pack detector."""
 
 from __future__ import annotations
 
+import hashlib
+import json
+import logging
 import re
+import sys
 import time
-from typing import Dict, List, Optional, Pattern, Tuple
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, FrozenSet, List, Optional, Pattern, Tuple
+
+import config
+
+_log = logging.getLogger("mcskill_notifier")
 
 _WB_L = r"(?<![а-яёa-z0-9])"
 _WB_R = r"(?![а-яёa-z0-9])"
 
-
-def _wb(patterns: List[str]) -> Pattern[str]:
-    joined = "|".join(patterns)
-    return re.compile(f"{_WB_L}(?:{joined}){_WB_R}", re.IGNORECASE | re.UNICODE)
-
-
-def _sub(patterns: List[str]) -> Pattern[str]:
-    joined = "|".join(patterns)
-    return re.compile(f"(?:{joined})", re.IGNORECASE | re.UNICODE)
-
-
-# Homoglyph & common leetspeak map for veiled Russian profanity / ban-words
-_HOMOGLYPHS = str.maketrans({
+_DEFAULT_HOMOGLYPHS: Dict[str, str] = {
     "a": "а",
     "b": "б",
     "e": "е",
@@ -42,7 +40,32 @@ _HOMOGLYPHS = str.maketrans({
     "0": "о",
     "@": "а",
     "$": "с",
-})
+}
+
+_BUILTIN_FALLBACK_DATA: Dict[str, Any] = {
+    "version": "1.0.0-fallback",
+    "notes": "Minimal built-in fallback rules",
+    "homoglyphs": _DEFAULT_HOMOGLYPHS,
+    "rules": [
+        {
+            "label": "4.2 Мат",
+            "check_veiled": True,
+            "patterns": [
+                r"бля(?:т|ть|д|дь)[а-яё]*",
+                r"(?:на|по|за|ни|не)?ху[йяеюийл][а-яё]*",
+                r"(?:о|а|до|за|при|про|рас|с|под)?пизд[а-яё]*",
+                r"(?:за|от|у|до|вы|по|про|на|с|раз|об)?[еёи]б(?:а|ал|ан|ат|ать|ут|уч)[а-яё]*",
+            ],
+            "words": [],
+        }
+    ],
+    "extra_triggers": [],
+    "url_patterns": [r"https?://[^\s]+", r"www\.[^\s]+", r"discord\.gg/[^\s]+", r"t\.me/[^\s]+"],
+    "allowed_domains": ["mcskill.net", "mcskill.ru"],
+    "contact_ad_patterns": [],
+    "safe_caps_acronyms": ["AFK", "PVP", "PVE", "TPS", "FPS", "VIP", "PRO", "MOD", "AE2", "IC2", "GG"],
+    "ignored_warps": ["mining", "end", "nether", "spawn", "pvp", "arena", "list", "info", "help"],
+}
 
 # Collapse 3+ consecutive single-letter tokens (e.g. "х у й" -> "хуй", "б л я т ь" -> "блять")
 _RE_SPACED_LETTERS = re.compile(
@@ -53,15 +76,252 @@ _RE_SPACED_LETTERS = re.compile(
 _RE_INWORD_MASK = re.compile(r"(?<=[а-яёa-z0-9])[*._\-!#|/\\~]+(?=[а-яёa-z0-9])", re.IGNORECASE | re.UNICODE)
 _RE_REPEAT_CHARS = re.compile(r"([а-яёa-z])\1{2,}", re.IGNORECASE | re.UNICODE)
 
+_RE_CAPS_STRIP = re.compile(r"https?://\S+|/warp\s+(?:tp\s+)?\S+|/\S+", re.IGNORECASE)
+_RE_CAPS_EMOTE = re.compile(
+    r"(?::|;|=)-?[DPpOo3()]+|(?<![А-ЯЁа-яёA-Za-z0-9])[xX]+[dD]+(?![А-ЯЁа-яёA-Za-z0-9])"
+)
+_RE_CAPS_TOKENS = re.compile(r"[А-ЯЁа-яёA-Za-z0-9]+")
 
-def _build_norm_variants(raw: str) -> Tuple[str, str]:
+_RE_WARP_AD = re.compile(
+    r"(?<![а-яёa-z0-9])(?:/?warp\s+(?:tp\s+)?([a-z0-9_-]{2,32})|варп\s+(?:тп\s+)?([a-z0-9а-яё_-]{2,32}))(?![а-яёa-z0-9])",
+    re.IGNORECASE | re.UNICODE,
+)
+
+
+@dataclass(frozen=True)
+class CompiledRulesPack:
+    version: str
+    notes: str
+    source: str
+    sha256: str
+    rule_count: int
+    pattern_count: int
+    homoglyphs: Dict[int, str]
+    rule_checks: Tuple[Tuple[str, Pattern[str], bool], ...]
+    re_url: Optional[Pattern[str]]
+    re_allowed_domain: Optional[Pattern[str]]
+    re_contact_ad: Optional[Pattern[str]]
+    safe_caps_acronyms: FrozenSet[str]
+    ignored_warps: FrozenSet[str]
+
+
+def _parse_ver_tuple(ver: str) -> Tuple[int, ...]:
+    cleaned = ver.strip().lstrip("vV")
+    nums = [int(x) for x in re.findall(r"\d+", cleaned)]
+    return tuple(nums) if nums else (0,)
+
+
+def _compile_safe_group(
+    patterns: List[Any],
+    words: List[Any],
+    match_mode: str = "word",
+) -> Tuple[Optional[Pattern[str]], int]:
+    """Compile regex patterns and plain words, safely skipping any malformed pattern."""
+    valid_pieces: List[str] = []
+
+    for raw_p in patterns or []:
+        if not isinstance(raw_p, str):
+            continue
+        p = raw_p.strip()
+        if not p:
+            continue
+        try:
+            re.compile(p, re.IGNORECASE | re.UNICODE)
+            valid_pieces.append(p)
+        except re.error as exc:
+            _log.warning("Skipping invalid regex in triggers_pack (%r): %s", p, exc)
+
+    for raw_w in words or []:
+        if not isinstance(raw_w, str):
+            continue
+        w = raw_w.strip()
+        if not w:
+            continue
+        escaped = re.sub(r"\s+", r"\\s+", re.escape(w))
+        valid_pieces.append(escaped)
+
+    if not valid_pieces:
+        return None, 0
+
+    joined = "|".join(valid_pieces)
+    expr = f"{_WB_L}(?:{joined}){_WB_R}" if match_mode == "word" else f"(?:{joined})"
+    try:
+        return re.compile(expr, re.IGNORECASE | re.UNICODE), len(valid_pieces)
+    except re.error as exc:
+        _log.warning("Failed to compile combined pattern group (%s): %s", match_mode, exc)
+        return None, 0
+
+
+def compile_rules_pack(
+    data: dict,
+    source: str = "bundled",
+    sha256: str = "",
+) -> CompiledRulesPack:
+    """Validate and compile a triggers_pack.json dictionary into an immutable rules snapshot."""
+    if not isinstance(data, dict):
+        raise ValueError("Корневой объект пака триггеров должен быть JSON-объектом")
+    raw_rules = data.get("rules")
+    if not isinstance(raw_rules, list):
+        raise ValueError("В паке триггеров отсутствует массив 'rules'")
+
+    raw_homo = data.get("homoglyphs")
+    homo_dict: Dict[str, str] = {}
+    if isinstance(raw_homo, dict):
+        for k, v in raw_homo.items():
+            if isinstance(k, str) and len(k) == 1 and isinstance(v, str):
+                homo_dict[k] = v
+    if not homo_dict:
+        homo_dict = dict(_DEFAULT_HOMOGLYPHS)
+    homoglyphs_table = str.maketrans(homo_dict)
+
+    rule_checks: List[Tuple[str, Pattern[str], bool]] = []
+    total_patterns = 0
+
+    for item in raw_rules:
+        if not isinstance(item, dict):
+            continue
+        label = str(item.get("label", "")).strip()
+        if not label:
+            continue
+        check_veiled = bool(item.get("check_veiled", False))
+        match_mode = "substring" if item.get("match_mode") == "substring" else "word"
+        patterns = item.get("patterns") if isinstance(item.get("patterns"), list) else []
+        words = item.get("words") if isinstance(item.get("words"), list) else []
+        compiled, cnt = _compile_safe_group(patterns, words, match_mode=match_mode)
+        if compiled is not None:
+            rule_checks.append((label, compiled, check_veiled))
+            total_patterns += cnt
+
+    raw_extra = data.get("extra_triggers")
+    if isinstance(raw_extra, list) and raw_extra:
+        extra_pat, extra_cnt = _compile_safe_group([], raw_extra, match_mode="word")
+        if extra_pat is not None:
+            rule_checks.append(("Пак триггеров", extra_pat, True))
+            total_patterns += extra_cnt
+
+    if not rule_checks:
+        raise ValueError("В паке триггеров нет ни одного корректного правила")
+
+    url_patterns = data.get("url_patterns") if isinstance(data.get("url_patterns"), list) else []
+    re_url, url_cnt = _compile_safe_group(url_patterns, [], match_mode="substring")
+    total_patterns += url_cnt
+
+    allowed_raw = data.get("allowed_domains") if isinstance(data.get("allowed_domains"), list) else []
+    allowed_escaped = [re.escape(str(d).strip()) for d in allowed_raw if isinstance(d, str) and d.strip()]
+    re_allowed_domain, _ = _compile_safe_group(allowed_escaped, [], match_mode="substring")
+
+    contact_patterns = data.get("contact_ad_patterns") if isinstance(data.get("contact_ad_patterns"), list) else []
+    re_contact_ad, contact_cnt = _compile_safe_group(contact_patterns, [], match_mode="substring")
+    total_patterns += contact_cnt
+
+    raw_acronyms = data.get("safe_caps_acronyms") if isinstance(data.get("safe_caps_acronyms"), list) else []
+    safe_caps_acronyms = frozenset(
+        str(x).strip().upper() for x in raw_acronyms if isinstance(x, str) and x.strip()
+    )
+
+    raw_warps = data.get("ignored_warps") if isinstance(data.get("ignored_warps"), list) else []
+    ignored_warps = frozenset(
+        str(x).strip().lower() for x in raw_warps if isinstance(x, str) and x.strip()
+    )
+
+    canonical_sha = sha256 or hashlib.sha256(
+        json.dumps(data, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()
+
+    version = str(data.get("version", "0.0.0")).strip() or "0.0.0"
+    notes = str(data.get("notes", "")).strip()
+
+    return CompiledRulesPack(
+        version=version,
+        notes=notes,
+        source=source,
+        sha256=canonical_sha,
+        rule_count=len(rule_checks),
+        pattern_count=total_patterns,
+        homoglyphs=homoglyphs_table,
+        rule_checks=tuple(rule_checks),
+        re_url=re_url,
+        re_allowed_domain=re_allowed_domain,
+        re_contact_ad=re_contact_ad,
+        safe_caps_acronyms=safe_caps_acronyms,
+        ignored_warps=ignored_warps,
+    )
+
+
+def resolve_bundled_pack_path() -> Path:
+    """Resolve triggers_pack.json shipped inside the app bundle or source repo."""
+    if getattr(sys, "frozen", False):
+        meipass = getattr(sys, "_MEIPASS", "")
+        if meipass:
+            cand = Path(meipass) / "triggers_pack.json"
+            if cand.is_file():
+                return cand
+        return Path(sys.executable).resolve().parent / "triggers_pack.json"
+    return Path(__file__).resolve().parent / "triggers_pack.json"
+
+
+def _load_pack_file(path: Optional[Path], source: str) -> Optional[CompiledRulesPack]:
+    if path is None or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return compile_rules_pack(data, source=source)
+    except Exception as exc:
+        _log.warning("Failed to load triggers pack from %s (%s): %s", path, source, exc)
+        return None
+
+
+_ACTIVE_PACK: CompiledRulesPack = compile_rules_pack(_BUILTIN_FALLBACK_DATA, source="fallback")
+
+
+def get_active_pack() -> CompiledRulesPack:
+    return _ACTIVE_PACK
+
+
+def set_active_pack(pack: CompiledRulesPack) -> None:
+    global _ACTIVE_PACK
+    _ACTIVE_PACK = pack
+
+
+def load_initial_pack(
+    cache_path: Optional[Path] = None,
+    bundled_path: Optional[Path] = None,
+) -> CompiledRulesPack:
+    """
+    Load the newest valid triggers pack between local GitHub cache and bundled pack,
+    falling back to minimal built-in rules if neither is readable.
+    """
+    c_path = cache_path if cache_path is not None else config.TRIGGERS_PACK_CACHE_PATH
+    b_path = bundled_path if bundled_path is not None else resolve_bundled_pack_path()
+
+    bundled = _load_pack_file(b_path, "bundled")
+    cached = _load_pack_file(c_path, "cache")
+
+    chosen: Optional[CompiledRulesPack] = None
+    if cached is not None and bundled is not None:
+        if _parse_ver_tuple(cached.version) >= _parse_ver_tuple(bundled.version):
+            chosen = cached
+        else:
+            chosen = bundled
+    elif cached is not None:
+        chosen = cached
+    elif bundled is not None:
+        chosen = bundled
+    else:
+        chosen = compile_rules_pack(_BUILTIN_FALLBACK_DATA, source="fallback")
+
+    set_active_pack(chosen)
+    return chosen
+
+
+def _build_norm_variants(raw: str, pack: CompiledRulesPack) -> Tuple[str, str]:
     """
     Build normalized copies for anti-bypass checks:
     1. homoglyph_norm: lowercase + homoglyphs + repeat collapse ("бллляять" -> "блять")
     2. deobfuscated: homoglyph_norm + spaced single letters + in-word symbol removal
     """
     low = raw.lower()
-    homo = _RE_REPEAT_CHARS.sub(r"\1", low.translate(_HOMOGLYPHS))
+    homo = _RE_REPEAT_CHARS.sub(r"\1", low.translate(pack.homoglyphs))
 
     deobf = _RE_SPACED_LETTERS.sub(lambda m: re.sub(r"\s+", "", m.group(0)), homo)
     deobf = _RE_INWORD_MASK.sub("", deobf)
@@ -69,246 +329,15 @@ def _build_norm_variants(raw: str) -> Tuple[str, str]:
     return homo, deobf
 
 
-# 4.2 Profanity, veiled profanity & translit
-_RE_PROFANITY = _wb([
-    # Direct & morphological Russian profanity
-    r"бля(?:т|ть|д|дь|дств|дин|дун|ха|тск|дск)?[а-яё]*",
-    r"бл[яеэ]т?[ьъ]?",
-    r"мля(?:ть|д)?",
-    r"лять",
-    r"б[*_.\-]?я(?:ть|дь)?",
-    r"(?:на|по|за|от|до|с|ни|о|а|рас|в)?ху[йяеюийл][а-яё]*",
-    r"хули",
-    r"х[*_.\-]?[йяею]",
-    r"нах(?:уй|ер|рен)?",
-    r"пох(?:уй|ер)?",
-    r"(?:о|а|до|за|при|про|рас|с|под)?пизд[а-яё]*",
-    r"п[*_.\-]?зд(?:ец|ц|а|юк|абол)?",
-    r"пздц?",
-    r"(?:за|от|у|до|вы|по|про|на|с|вз|долбо|раз|об)?[еёи]б(?:а|ал|ан|ат|ать|ут|уч|лан|ну|ош|ыш|ень|у|ись)[а-яё]*",
-    r"(?:с|вы|до|за|от)?ъ?ебис[ья]",
-    r"[её]пт[ау]?",
-    r"збс",
-    r"заеб[а-яё]*",
-    r"оху[еи][а-яё]*",
-    r"аху[еи][а-яё]*",
-    r"длб",
-    r"сцк",
-    r"суч?(?:ка|ки|ку|кой|ара|ар[аы]|ь[ея])[а-яё]*",
-    r"сук[аиу]",
-    r"с[*_.\-]?к[аиу]",
-    r"муд(?:ак|ил|ло|ачь[её]|озвон)[а-яё]*",
-    r"мраз[ьи][а-яё]*",
-    r"выбляд[оа]?к[а-яё]*",
-    r"ублюд[оа]?к[а-яё]*",
-    r"залуп[а-яё]*",
-    r"дроч[иуа][а-яё]*",
-    r"манд[ауые][а-яё]*",
-    r"елд[ауы]",
-    r"шмар[ауы]",
-    r"шалав[ауы]",
-    r"шлюх[а-яё]*",
-    r"г[ао]ндон[а-яё]*",
-    r"конч[ае][нл][а-яё]*",
-    r"пиздабол[а-яё]*",
-    # Translit & English profanity
-    r"blya(?:t|d)?[a-z]*",
-    r"pizd(?:ec|a|yuk)?[a-z]*",
-    r"nahu[iy][a-z]*",
-    r"pohu[iy][a-z]*",
-    r"eb(?:lan|al|at|an|uch)[a-z]*",
-    r"dolbo[e]?b[a-z]*",
-    r"cyka",
-    r"suka",
-    r"f[*_.\-]?c?k[a-z]*",
-    r"bitch[a-z]*",
-    r"sh[i1]t[a-z]*",
-    r"whore[a-z]*",
-    r"stfu",
-])
-
-# 4.2 Ban-words / Slurs (RU + EN + veiled forms)
-_RE_BANWORDS = _wb([
-    r"пид[оа]?р(?:ас|асы|асина|ок|ик|ня)?[а-яё]*",
-    r"п[*_.\-]?д[оа]?р[а-яё]*",
-    r"педик[а-яё]*",
-    r"гомик[а-яё]*",
-    r"p[i1]d[oa]r[a-z]*",
-    r"fagg?(?:ot|s)?",
-    r"нигг?ер[а-яё]*",
-    r"ниг[ауе][а-яё]*",
-    r"негр[а-яё]*",
-    r"н[*_.\-]?г(?:р|ер|га)[а-яё]*",
-    r"n[i1]gg?(?:er|a|as|ers)",
-    r"даун[а-яё]*",
-    r"аутист[а-яё]*",
-    r"retar[dt][a-z]*",
-    r"хох[оа]?л[а-яё]*",
-    r"х[*_.\-]?х[оа]?л[а-яё]*",
-    r"кацап[а-яё]*",
-    r"москал[ьи][а-яё]*",
-    r"чурк[аиу][а-яё]*",
-    r"чурбан[а-яё]*",
-    r"ч[*_.\-]?рк[аиу]",
-    r"хач[аиу]?",
-    r"жид[ауыов]*",
-    r"рашист[а-яё]*",
-    r"укроп[а-яё]*",
-    r"черножоп[а-яё]*",
-    r"узкоглаз[а-яё]*",
-    r"спидозн[а-яё]*",
-    r"куколд[а-яё]*",
-    r"инцел[а-яё]*",
-    r"симп[а-яё]*",
-])
-
-# 4.2 Direct insults & family insults
-_RE_INSULT = _wb([
-    r"мамк[уеаой][а-яё]*",
-    r"мать\s+(?:твою|сдохла|еб[а-яё]*|шлюх[а-яё]*)",
-    r"мамашу",
-    r"сын\s+(?:шлюхи|собаки|дерьма|бляди|твари|шалавы)",
-    r"дебил[а-яё]*",
-    r"долб[ао][её]б[а-яё]*",
-    r"чмо(?:шник[а-яё]*)?",
-    r"твар[ьи][а-яё]*",
-    r"урод[а-яё]*",
-    r"дегенерат[а-яё]*",
-    r"кончен[ыао][йяе][а-яё]*",
-    r"придур[оа]?к[а-яё]*",
-    r"идиот[а-яё]*",
-    r"туп(?:ой|ая|ое|ица|ые)",
-    r"лох[ауи]?",
-    r"клоун[а-яё]*",
-    r"опущенн[ыао][йяе][а-яё]*",
-    r"петух[а-яё]*",
-    r"животн(?:ое|ые)",
-    r"обмуд[оа]?к[а-яё]*",
-    r"бездар[ьн][а-яё]*",
-    r"выродок[а-яё]*",
-    r"скотин[ауы]",
-])
-
-# 4.2 Real-life threats, doxxing, suicide encouragement
-_RE_THREATS = _wb([
-    r"убью\s+в\s+реале",
-    r"найду\s+(?:тебя|по\s+ip|по\s+айпи)",
-    r"вычислю\s+по\s+(?:ip|айпи)",
-    r"сватн[уы][а-яё]*",
-    r"сваттинг[а-яё]*",
-    r"докс[инг]*",
-    r"вскройся",
-    r"убейся",
-    r"сдохни",
-    r"выпрыгни\s+(?:из|в)\s+окн[оа]",
-    r"повесься",
-    r"kys",
-])
-
-# 4.2 Politics & extremism
-_RE_POLITICS_HATE = _wb([
-    r"гитлер[а-яё]*",
-    r"зиг\s*хайль",
-    r"нацист[а-яё]*",
-    r"фашист[а-яё]*",
-    r"свастик[а-яё]*",
-    r"1488",
-    r"путин[а-яё]*",
-    r"зеленск[а-яё]*",
-    r"слава\s+украин[еи]",
-    r"zov",
-    r"сво",
-])
-
-# 4.2 Drugs & 18+
-_RE_DRUGS_NSFW = _wb([
-    r"мефедрон[а-яё]*",
-    r"меф[ау]?",
-    r"героин[а-яё]*",
-    r"кокаин[а-яё]*",
-    r"амфетамин[а-яё]*",
-    r"спайс[а-яё]*",
-    r"гашиш[а-яё]*",
-    r"марихуан[а-яё]*",
-    r"анаш[аиу]",
-    r"закладк[аиу]",
-    r"наркот[аиу][а-яё]*",
-    r"порно[а-яё]*",
-    r"хента[йя][а-яё]*",
-])
-
-# Project-wide RMT (real-money trading)
-_RE_RMT = _wb([
-    r"за\s+реал",
-    r"за\s+рубл[ией]+",
-    r"на\s+карт[уы]",
-    r"сбер(?:банк)?",
-    r"тинькофф?",
-    r"киви",
-    r"qiwi",
-    r"funpay",
-    r"фанпе[йя]",
-    r"playerok",
-    r"плеерок",
-    r"продам\s+акк(?:аунт)?",
-    r"куплю\s+акк(?:аунт)?",
-])
-
-# Project-wide cheats / dupes / bug abuse
-_RE_CHEATS_DUPES = _wb([
-    r"дюп[а-яё]*",
-    r"чит(?:ы|ер|ерить|ерский|ом)[а-яё]*",
-    r"x-?ray",
-    r"икс-?ре[йя]",
-    r"килл\s*аур[ауы]",
-    r"killaura",
-    r"багоюз[а-яё]*",
-    r"крашн[уть]+",
-])
-
-# Third-party links/advertising (ignoring official mcskill domains)
-_RE_URL = _sub([
-    r"https?://[^\s]+",
-    r"www\.[^\s]+",
-    r"discord\.gg/[^\s]+",
-    r"t\.me/[^\s]+",
-    r"vk\.com/[^\s]+",
-])
-_RE_ALLOWED_DOMAIN = re.compile(r"mcskill\.(?:net|ru)", re.IGNORECASE)
-
-_RULE_CHECKS: List[Tuple[str, Pattern[str], bool]] = [
-    ("4.2 Мат", _RE_PROFANITY, True),
-    ("4.2 Банворд", _RE_BANWORDS, True),
-    ("4.2 Оскорбление", _RE_INSULT, True),
-    ("4.2 Угрозы", _RE_THREATS, False),
-    ("4.2 Политика/Розжиг", _RE_POLITICS_HATE, False),
-    ("4.2 Нарко/18+", _RE_DRUGS_NSFW, False),
-    ("RMT / Реал", _RE_RMT, False),
-    ("Читы / Дюп", _RE_CHEATS_DUPES, False),
-]
-
-
-_SAFE_CAPS_ACRONYMS = {
-    "AFK", "PVP", "PVE", "TPS", "FPS", "PING", "VIP", "PRO", "MOD", "GM", "GD",
-    "AE2", "IC2", "RF", "EU", "ME", "XP", "HP", "MP", "ID", "IP", "PC", "GPU",
-    "CPU", "RAM", "SSD", "RTX", "GTX", "AMD", "RGB", "GG", "GL", "HF", "OK",
-    "XD", "LOL", "KEK", "WTF", "OMG", "LMAO", "ROFL", "ASAP", "FAQ", "URL",
-    "HTTP", "HTTPS", "HTML", "JSON", "JAVA", "UUID",
-    "МЭ", "ИК", "РФ", "ЕУ", "ТПС", "ФПС", "АФК", "ПВП", "ПВЕ", "ГГ", "ХЗ",
-    "СПС", "ПЖ", "КД", "ХП", "ЛС", "ЧК", "БП", "ВТФ", "ЛОЛ", "КЕК", "СССР",
-    "ВИП", "ПРО",
-}
-_RE_CAPS_STRIP = re.compile(r"https?://\S+|/warp\s+(?:tp\s+)?\S+|/\S+", re.IGNORECASE)
-_RE_CAPS_TOKENS = re.compile(r"[А-ЯЁа-яёA-Za-z0-9]+")
-
-
 def has_excessive_caps(text: str) -> bool:
-    """Detect McSkill 4.1 excessive caps while ignoring URLs, commands, and safe acronyms."""
+    """Detect McSkill 4.1 excessive caps while ignoring URLs, commands, emotes, and safe acronyms."""
     if not text:
         return False
+    pack = _ACTIVE_PACK
     cleaned = _RE_CAPS_STRIP.sub("", text)
+    cleaned = _RE_CAPS_EMOTE.sub("", cleaned)
     tokens = _RE_CAPS_TOKENS.findall(cleaned)
-    filtered = [tok for tok in tokens if tok.upper() not in _SAFE_CAPS_ACRONYMS]
+    filtered = [tok for tok in tokens if tok.upper() not in pack.safe_caps_acronyms]
     letters = [ch for ch in "".join(filtered) if ch.isalpha()]
     if len(letters) < 4:
         return False
@@ -325,52 +354,39 @@ _has_excessive_caps = has_excessive_caps
 def detect_mcskill_violations(text: str, check_caps: bool = False) -> List[str]:
     """
     Scan chat message text for McSkill 4.2, veiled profanity, ban-words,
-    and project-wide rule violations.
+    and project-wide rule violations using the active compiled rules pack.
     """
     if not text or not text.strip():
         return []
 
+    pack = _ACTIVE_PACK
     raw = text.strip()
-    homo, deobf = _build_norm_variants(raw)
+    homo, deobf = _build_norm_variants(raw, pack)
     violations: List[str] = []
 
-    for label, pattern, check_veiled in _RULE_CHECKS:
+    for label, pattern, check_veiled in pack.rule_checks:
         if pattern.search(raw):
             violations.append(label)
         elif check_veiled and (pattern.search(homo) or pattern.search(deobf)):
             violations.append(label)
 
-    # Check third-party links (4.2 advertising)
-    for m in _RE_URL.finditer(raw):
-        url = m.group(0)
-        if not _RE_ALLOWED_DOMAIN.search(url):
-            violations.append("4.2 Реклама/Ссылка")
-            break
+    # Check third-party links & off-platform contact advertising (4.2 advertising)
+    has_ad = False
+    if pack.re_url is not None:
+        for m in pack.re_url.finditer(raw):
+            url = m.group(0)
+            if pack.re_allowed_domain is None or not pack.re_allowed_domain.search(url):
+                has_ad = True
+                break
+    if not has_ad and pack.re_contact_ad is not None and pack.re_contact_ad.search(raw):
+        has_ad = True
+    if has_ad:
+        violations.append("4.2 Реклама/Ссылка")
 
     if check_caps and has_excessive_caps(raw):
         violations.append("4.1 Капс")
 
     return violations
-
-
-_RE_WARP_AD = re.compile(
-    r"(?<![а-яёa-z0-9])(?:/?warp\s+(?:tp\s+)?([a-z0-9_-]{2,32})|варп\s+(?:тп\s+)?([a-z0-9а-яё_-]{2,32}))(?![а-яёa-z0-9])",
-    re.IGNORECASE | re.UNICODE,
-)
-_IGNORED_WARPS = {
-    "mining",
-    "end",
-    "nether",
-    "spawn",
-    "pvp",
-    "arena",
-    "list",
-    "info",
-    "help",
-    "create",
-    "delete",
-    "set",
-}
 
 
 def extract_warp_ad(text: str) -> Optional[str]:
@@ -381,7 +397,7 @@ def extract_warp_ad(text: str) -> Optional[str]:
     if not m:
         return None
     warp_name = (m.group(1) or m.group(2) or "").strip()
-    if not warp_name or warp_name.lower() in _IGNORED_WARPS:
+    if not warp_name or warp_name.lower() in _ACTIVE_PACK.ignored_warps:
         return None
     return warp_name
 
@@ -408,6 +424,12 @@ class WarpAdTracker:
             return None
 
         ts = time.monotonic() if now is None else now
+        if len(self._last_ad_time) > 64:
+            stale_after = max(cooldown_sec * 2.0, 1200.0)
+            self._last_ad_time = {
+                k: v for k, v in self._last_ad_time.items() if (ts - v) < stale_after
+            }
+
         prev = self._last_ad_time.get(key)
         if prev is None or (ts - prev) >= cooldown_sec:
             self._last_ad_time[key] = ts
@@ -418,3 +440,6 @@ class WarpAdTracker:
         elapsed_str = f"{mins}м{secs:02d}с" if mins else f"{secs}с"
         limit_min = max(1, int(round(cooldown_sec / 60.0)))
         return f"4.4 Варп {warp_name} ({elapsed_str} < {limit_min}м)"
+
+
+load_initial_pack()

@@ -15,6 +15,30 @@ if str(APP_DIR) not in sys.path:
 
 from main import _create_app_icon_ico
 
+EXCLUDE_MODULES = [
+    "numpy",
+    "yaml",
+    "charset_normalizer",
+    "unittest",
+    "pydoc",
+    "doctest",
+    "asyncio",
+    "multiprocessing",
+    "decimal",
+    "xmlrpc",
+    "bz2",
+    "lzma",
+    "sqlite3",
+    "wmi",
+    "PIL.ImageQt",
+    "PIL.ImageCms",
+    "PIL.WebPImagePlugin",
+    "PIL.AvifImagePlugin",
+    "PIL.PdfParser",
+    "PIL.MicImagePlugin",
+    "PIL.FpxImagePlugin",
+]
+
 INSTALL_BAT_CONTENT = r'''@echo off
 chcp 65001 >nul
 setlocal EnableDelayedExpansion
@@ -50,7 +74,12 @@ if "%USER_DIR%"=="" (
 :do_install
 taskkill /F /IM McSkillChatTrigger.exe >nul 2>&1
 ping -n 2 127.0.0.1 >nul
-if exist "%TARGET_DIR%\_internal" rmdir /S /Q "%TARGET_DIR%\_internal" >nul 2>&1
+for /L %%i in (1,1,5) do (
+    if not exist "%TARGET_DIR%\_internal" goto :clean_done
+    rmdir /S /Q "%TARGET_DIR%\_internal" >nul 2>&1
+    if errorlevel 1 ping -n 2 127.0.0.1 >nul
+)
+:clean_done
 if not exist "%TARGET_DIR%" mkdir "%TARGET_DIR%"
 xcopy /E /I /Y "%SRC_DIR%\*" "%TARGET_DIR%\" >nul
 
@@ -62,11 +91,10 @@ set "PS_LNK=%TEMP%\mcskill_create_lnk.ps1"
     echo $prog = $ws.SpecialFolders^('Programs'^)
     echo $exe = Join-Path $TargetDir 'McSkillChatTrigger.exe'
     echo $ico = Join-Path $TargetDir 'app_icon.ico'
-    echo $targets = @^(
-    echo     ^(Join-Path $desk 'McSkill Chat Trigger.lnk'^),
-    echo     ^(Join-Path ^(Join-Path $prog 'McSkill Chat Trigger'^) 'McSkill Chat Trigger.lnk'^)
-    echo ^)
-    echo foreach ^($dst in $targets^) {
+    echo $deskLnk = Join-Path $desk 'McSkill Chat Trigger.lnk'
+    echo $progDir = Join-Path $prog 'McSkill Chat Trigger'
+    echo $progLnk = Join-Path $progDir 'McSkill Chat Trigger.lnk'
+    echo foreach ^($dst in @^($deskLnk, $progLnk^)^) {
     echo     $dir = Split-Path $dst -Parent
     echo     if ^(-not ^(Test-Path $dir^)^) { New-Item -ItemType Directory -Path $dir -Force ^| Out-Null }
     echo     $s = $ws.CreateShortcut^($dst^)
@@ -76,17 +104,19 @@ set "PS_LNK=%TEMP%\mcskill_create_lnk.ps1"
     echo     $s.Description = 'McSkill Chat Trigger'
     echo     $s.Save^(^)
     echo }
+    echo $uninst = @"
+    echo @echo off
+    echo chcp 65001 ^>nul
+    echo cd /d "%%TEMP%%"
+    echo taskkill /F /IM McSkillChatTrigger.exe ^>nul 2^>^&1
+    echo del /Q "$deskLnk" ^>nul 2^>^&1
+    echo rmdir /S /Q "$progDir" ^>nul 2^>^&1
+    echo start "" cmd /c "cd /d ""%%TEMP%%"" ^& ping -n 2 127.0.0.1 ^>nul ^& rmdir /S /Q ""$TargetDir"""
+    echo "@
+    echo [System.IO.File]::WriteAllText^(^(Join-Path $TargetDir 'Uninstall.bat'^), $uninst, ^(New-Object System.Text.UTF8Encoding^($false^)^)^)
 )
 powershell -NoProfile -ExecutionPolicy Bypass -File "%PS_LNK%" -TargetDir "%TARGET_DIR%"
 del /Q "%PS_LNK%" >nul 2>&1
-
-> "%TARGET_DIR%\Uninstall.bat" (
-    echo @echo off
-    echo taskkill /F /IM McSkillChatTrigger.exe ^>nul 2^>^&1
-    echo del /Q "%%USERPROFILE%%\Desktop\McSkill Chat Trigger.lnk" ^>nul 2^>^&1
-    echo rmdir /S /Q "%%APPDATA%%\Microsoft\Windows\Start Menu\Programs\McSkill Chat Trigger" ^>nul 2^>^&1
-    echo start "" cmd /c "timeout /t 1 >nul & rmdir /S /Q ""%TARGET_DIR%"""
-)
 
 echo.
 echo Installed to: %TARGET_DIR%
@@ -105,10 +135,14 @@ def main() -> int:
         os.environ.setdefault("TK_LIBRARY", str(base_tcl / "tk8.6"))
 
     ico_path = APP_DIR / "app_icon.ico"
-    _create_app_icon_ico(ico_path)
+    _create_app_icon_ico(ico_path, overwrite=True)
 
     manifest_path = APP_DIR / "asInvoker.manifest"
     version_path = APP_DIR / "version_info.txt"
+    pack_path = APP_DIR / "triggers_pack.json"
+    if not pack_path.is_file():
+        print("ERROR: triggers_pack.json not found at", pack_path)
+        return 1
 
     dist_dir = APP_DIR / "dist"
     build_dir = APP_DIR / "build"
@@ -134,6 +168,8 @@ def main() -> int:
         "McSkillChatTrigger",
         "--collect-data",
         "customtkinter",
+        "--add-data",
+        f"{pack_path};.",
         "--hidden-import",
         "PIL._tkinter_finder",
         "--paths",
@@ -145,6 +181,8 @@ def main() -> int:
         "--specpath",
         str(APP_DIR),
     ]
+    for mod in EXCLUDE_MODULES:
+        cmd.extend(["--exclude-module", mod])
     if manifest_path.is_file():
         cmd.extend(["--manifest", str(manifest_path)])
     if version_path.is_file():
@@ -166,6 +204,12 @@ def main() -> int:
     if ico_path.is_file():
         shutil.copy2(ico_path, app_dir_out / "app_icon.ico")
 
+    # Never ship local runtime files inside the distribution folder
+    for forbidden in ("config.json", "portable.txt", "notifier.log"):
+        for candidate in (app_dir_out / forbidden, app_dir_out / "_internal" / forbidden):
+            if candidate.is_file():
+                candidate.unlink()
+
     install_bat = dist_dir / "Install.bat"
     install_bat.write_text(INSTALL_BAT_CONTENT, encoding="utf-8")
 
@@ -177,8 +221,14 @@ def main() -> int:
                 rel = file_path.relative_to(dist_dir)
                 zf.write(file_path, arcname=str(rel))
 
+    release_dir = APP_DIR / "release"
+    release_dir.mkdir(parents=True, exist_ok=True)
+    release_zip = release_dir / "McSkillChatTrigger_Release.zip"
+    shutil.copy2(zip_path, release_zip)
+
     print("Built --onedir:", exe_path)
     print("Built release ZIP:", zip_path, f"({zip_path.stat().st_size / (1024 * 1024):.1f} MB)")
+    print("Synced GitHub release ZIP:", release_zip)
     return 0
 
 

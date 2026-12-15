@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Pattern, Tuple
 
 from config import (
     GLYPH_GLOBAL,
@@ -28,19 +29,28 @@ _LEGACY_PM_ARROW_RE = re.compile(
     r"^(?:\[(?P<srv>s\d+)\]\s*)?(?P<from>[^»:\n]+?)\s*->\s*(?P<to>[^»:\n]+?)\s*(?:»|:)\s*(?P<body>.+)$"
 )
 _LEGACY_PM_BRACKET_RE = re.compile(
-    r"^\[(?P<from>[A-Za-z0-9_]+)\s*->\s*(?P<to>Я|Вы|Me|You|[A-Za-z0-9_]+)\]\s*(?P<body>.+)$"
+    r"^\[(?P<from>[A-Za-zА-Яа-яЁё0-9_-]+)\s*->\s*(?P<to>Я|Вы|Me|You|[A-Za-zА-Яа-яЁё0-9_-]+)\]\s*(?P<body>.+)$"
 )
 _LEGACY_WHISPER_RE = re.compile(
-    r"^(?P<from>[A-Za-z0-9_]+)\s+(?:шепчет вам|whispers to you):\s*(?P<body>.+)$",
+    r"^(?P<from>[A-Za-zА-Яа-яЁё0-9_-]+)\s+(?:шепчет вам|whispers to you):\s*(?P<body>.+)$",
     re.IGNORECASE,
 )
 _LEGACY_MOD_RE = re.compile(
-    r"^\[(?:M|Mod|MOD|Мод(?:-чат)?|М|Staff|Helper)\]\s*(?:\[(?P<rank>[^\]]+)\]\s*)?(?P<sender>[A-Za-z0-9_]+)\s*[:»]\s*(?P<body>.+)$",
+    r"^\[(?:M|Mod|MOD|Мод(?:-чат)?|М|Staff|Helper)\]\s*(?:\[(?P<rank>[^\]]+)\]\s*)?(?:\[[^\]]+\]\s*)*(?P<sender>[A-Za-zА-Яа-яЁё0-9_-]+)\s*[:»]\s*(?P<body>.+)$",
     re.IGNORECASE,
 )
 _LEGACY_GLOBAL_LOCAL_RE = re.compile(
-    r"^\[(?P<chan>G|L)\]\s*(?:\[(?P<rank>[^\]]+)\]\s*)?(?:\[\d+\]\s*)?(?P<sender>[A-Za-z0-9_]+)\s*[:»]\s*(?P<body>.+)$"
+    r"^\[(?P<chan>G|L|\$|T|Т|Г|Л)\]\s*(?:\[(?P<rank>[^\]]+)\]\s*)?(?:\[[^\]]+\]\s*)*(?P<sender>[A-Za-zА-Яа-яЁё0-9_-]+)\s*[:»]\s*(?P<body>.+)$",
+    re.IGNORECASE,
 )
+
+
+def _decode_log_bytes(raw: bytes) -> str:
+    """Decode log bytes as UTF-8 with Windows-1251 fallback for older Minecraft clients."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode("cp1251", errors="replace")
 
 
 @dataclass
@@ -204,7 +214,8 @@ def parse_chat_line(raw_line: str) -> Optional[ChatMessage]:
 
     m_gl = _LEGACY_GLOBAL_LOCAL_RE.match(clean_payload)
     if m_gl:
-        chan = "GLOBAL" if m_gl.group("chan") == "G" else "LOCAL"
+        chan_tok = m_gl.group("chan").upper()
+        chan = "GLOBAL" if chan_tok in ("G", "$", "T", "Т", "Г") else "LOCAL"
         return ChatMessage(
             timestamp=timestamp,
             channel=chan,
@@ -220,25 +231,43 @@ def parse_chat_line(raw_line: str) -> Optional[ChatMessage]:
     return None
 
 
+@lru_cache(maxsize=256)
+def _compile_regex(pattern: str) -> Optional[Pattern[str]]:
+    try:
+        return re.compile(pattern, re.IGNORECASE)
+    except re.error:
+        return None
+
+
+def find_invalid_regex_triggers(triggers: List[str]) -> List[str]:
+    """Return trigger strings that fail regex compilation."""
+    invalid: List[str] = []
+    for trig in triggers:
+        if trig and _compile_regex(trig) is None:
+            invalid.append(trig)
+    return invalid
+
+
 def find_trigger_matches(msg: ChatMessage, cfg: NotifierConfig) -> List[str]:
     """Return list of configured trigger patterns matched in msg."""
     haystack = f"{msg.sender} {msg.text}".strip()
     if not haystack or not cfg.triggers:
         return []
 
+    hay_low = haystack.lower()
     matched: List[str] = []
     for trig in cfg.triggers:
         if not trig:
             continue
         if cfg.use_regex:
-            try:
-                if re.search(trig, haystack, re.IGNORECASE):
+            compiled = _compile_regex(trig)
+            if compiled is not None:
+                if compiled.search(haystack):
                     matched.append(trig)
-            except re.error:
-                if trig.lower() in haystack.lower():
-                    matched.append(trig)
+            elif trig.lower() in hay_low:
+                matched.append(trig)
         else:
-            if trig.lower() in haystack.lower():
+            if trig.lower() in hay_low:
                 matched.append(trig)
     return matched
 
@@ -264,10 +293,12 @@ def evaluate_alert(
 
     matched = find_trigger_matches(msg, cfg)
     rule_hits: List[str] = []
-    if cfg.mcskill_rules_enabled:
-        rule_hits.extend(detect_mcskill_violations(msg.text, check_caps=False))
-    if cfg.mcskill_caps_enabled and has_excessive_caps(msg.text):
-        rule_hits.append("4.1 Капс")
+    # Keep 4.1 / 4.2 auto-rules active in PM, GLOBAL, and LOCAL; skip them in MOD chat
+    if msg.channel != "MOD":
+        if cfg.mcskill_rules_enabled:
+            rule_hits.extend(detect_mcskill_violations(msg.text, check_caps=False))
+        if cfg.mcskill_caps_enabled and has_excessive_caps(msg.text):
+            rule_hits.append("4.1 Капс")
 
     if cfg.warp_ad_enabled and warp_tracker is not None and msg.channel in ("GLOBAL", "LOCAL"):
         warp_hit = warp_tracker.check_message(
@@ -293,9 +324,9 @@ def evaluate_alert(
         if not cfg.mod_enabled:
             return False, [], ""
         if cfg.mod_mode == "all":
-            return True, combined, "MOD"
-        if combined:
-            return True, combined, "MOD"
+            return True, matched, "MOD"
+        if matched:
+            return True, matched, "MOD"
         return False, [], ""
 
     if msg.channel in ("GLOBAL", "LOCAL"):
@@ -311,14 +342,14 @@ class LogTailer:
     def __init__(self) -> None:
         self.current_path: Optional[Path] = None
         self._offset: int = 0
-        self._partial: str = ""
+        self._partial_bytes: bytes = b""
         self._file_sig: Optional[Tuple[int, int]] = None
 
     def attach(self, log_path: Optional[Path], from_end: bool = True) -> None:
         if log_path is None:
             self.current_path = None
             self._offset = 0
-            self._partial = ""
+            self._partial_bytes = b""
             self._file_sig = None
             return
 
@@ -326,7 +357,7 @@ class LogTailer:
             return
 
         self.current_path = log_path
-        self._partial = ""
+        self._partial_bytes = b""
         self._file_sig = None
         if log_path.is_file():
             try:
@@ -353,7 +384,7 @@ class LogTailer:
         # Handle game restart / log replacement / log truncation
         if (self._file_sig is not None and sig != self._file_sig) or size < self._offset:
             self._offset = 0
-            self._partial = ""
+            self._partial_bytes = b""
         self._file_sig = sig
 
         if size == self._offset:
@@ -370,18 +401,15 @@ class LogTailer:
         if not chunk:
             return []
 
-        text = self._partial + chunk.decode("utf-8", errors="replace")
-        lines = text.splitlines(keepends=True)
+        buf = self._partial_bytes + chunk
+        parts = buf.split(b"\n")
+        tail = parts.pop()
+        # Guard against unbounded growth if file has no newlines
+        self._partial_bytes = tail if len(tail) <= 262_144 else b""
 
         complete: List[str] = []
-        new_partial = ""
-        for line in lines:
-            if line.endswith("\n") or line.endswith("\r"):
-                stripped = line.rstrip("\r\n")
-                if stripped:
-                    complete.append(stripped)
-            else:
-                new_partial = line
-
-        self._partial = new_partial
+        for raw_line in parts:
+            line = _decode_log_bytes(raw_line.rstrip(b"\r"))
+            if line:
+                complete.append(line)
         return complete

@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, List
+from typing import Any, Dict, List
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.0.5"
 GITHUB_REPO = "Valdeross/Alarm_mcskill"
+
+_log = logging.getLogger("mcskill_notifier")
 
 
 def _resolve_app_dir() -> Path:
@@ -56,6 +59,7 @@ APP_DIR = _resolve_app_dir()
 CONFIG_PATH = APP_DIR / "config.json"
 SOUNDS_CACHE_DIR = APP_DIR / "sounds_cache"
 LOG_PATH = APP_DIR / "notifier.log"
+TRIGGERS_PACK_CACHE_PATH = APP_DIR / "triggers_pack.json"
 
 DEFAULT_MCSKILL_EXE = _detect_default_mcskill_exe()
 DEFAULT_CLIENTS_DIR = _detect_default_clients_dir()
@@ -136,6 +140,46 @@ CORNER_LABELS: Dict[str, str] = {
 }
 
 
+def _safe_bool(val: Any, default: bool) -> bool:
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        return bool(val)
+    if isinstance(val, str):
+        low = val.strip().lower()
+        if low in ("true", "1", "yes", "on"):
+            return True
+        if low in ("false", "0", "no", "off", ""):
+            return False
+    return default
+
+
+def _safe_int(val: Any, default: int, lo: int, hi: int) -> int:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        parsed = int(round(float(val)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return max(lo, min(hi, parsed))
+
+
+def _safe_float(val: Any, default: float, lo: float, hi: float) -> float:
+    if isinstance(val, bool) or val is None:
+        return default
+    try:
+        parsed = float(val)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    if parsed != parsed:  # NaN guard
+        return default
+    return max(lo, min(hi, parsed))
+
+
+def _safe_str(val: Any, default: str) -> str:
+    return val if isinstance(val, str) else default
+
+
 @dataclass
 class NotifierConfig:
     mcskill_exe_path: str = DEFAULT_MCSKILL_EXE
@@ -182,39 +226,85 @@ class NotifierConfig:
     popup_scale: float = 1.0
     popup_font_size: int = 9
 
-    # App behavior
+    # App behavior & remote trigger pack sync
     minimize_to_tray: bool = True
+    auto_update_triggers_pack: bool = True
+    triggers_pack_url: str = ""
 
     @classmethod
     def from_dict(cls, raw: dict) -> "NotifierConfig":
         defaults = cls()
         data = asdict(defaults)
-        if isinstance(raw, dict):
-            for key in data:
-                if key in raw:
-                    data[key] = raw[key]
+        if not isinstance(raw, dict):
+            return cls(**data)
 
-        data["pm_mode"] = data["pm_mode"] if data["pm_mode"] in ("all", "triggers") else "all"
-        data["mod_mode"] = data["mod_mode"] if data["mod_mode"] in ("all", "triggers") else "all"
-        if not isinstance(data["triggers"], list):
-            data["triggers"] = list(defaults.triggers)
+        for str_key in (
+            "mcskill_exe_path",
+            "clients_dir",
+            "custom_log_path",
+            "player_nick",
+            "custom_wav_path",
+            "triggers_pack_url",
+        ):
+            if str_key in raw:
+                data[str_key] = _safe_str(raw[str_key], data[str_key])
+
+        for bool_key in (
+            "only_when_java_running",
+            "pm_enabled",
+            "mod_enabled",
+            "global_local_triggers_enabled",
+            "use_regex",
+            "mcskill_rules_enabled",
+            "mcskill_caps_enabled",
+            "warp_ad_enabled",
+            "ignore_own_messages",
+            "sound_enabled",
+            "popup_enabled",
+            "popup_click_through",
+            "minimize_to_tray",
+            "auto_update_triggers_pack",
+        ):
+            if bool_key in raw:
+                data[bool_key] = _safe_bool(raw[bool_key], data[bool_key])
+
+        pm_mode = raw.get("pm_mode", data["pm_mode"])
+        data["pm_mode"] = pm_mode if pm_mode in ("all", "triggers") else "all"
+        mod_mode = raw.get("mod_mode", data["mod_mode"])
+        data["mod_mode"] = mod_mode if mod_mode in ("all", "triggers") else "all"
+
+        raw_triggers = raw.get("triggers")
+        if isinstance(raw_triggers, list):
+            data["triggers"] = [
+                str(t).strip()
+                for t in raw_triggers
+                if t is not None and not isinstance(t, bool) and str(t).strip()
+            ]
         else:
-            data["triggers"] = [str(t).strip() for t in data["triggers"] if str(t).strip()]
+            data["triggers"] = list(defaults.triggers)
 
         for vol_key in ("sound_volume", "pm_volume", "mod_volume", "trigger_volume"):
-            data[vol_key] = max(0, min(100, int(data[vol_key])))
+            if vol_key in raw:
+                data[vol_key] = _safe_int(raw[vol_key], data[vol_key], 0, 100)
 
-        data["sound_cooldown_sec"] = max(0.0, min(10.0, float(data["sound_cooldown_sec"])))
-        data["warp_ad_cooldown_min"] = max(1, min(60, int(data["warp_ad_cooldown_min"])))
-        data["popup_duration_sec"] = max(2.0, min(15.0, float(data["popup_duration_sec"])))
-        data["popup_opacity"] = max(0.65, min(1.0, float(data["popup_opacity"])))
-        data["popup_scale"] = max(0.75, min(1.50, round(float(data["popup_scale"]), 2)))
-        data["popup_font_size"] = max(8, min(16, int(data["popup_font_size"])))
-        if data["popup_corner"] not in CORNER_LABELS:
-            data["popup_corner"] = "bottom-right"
+        if "sound_cooldown_sec" in raw:
+            data["sound_cooldown_sec"] = _safe_float(raw["sound_cooldown_sec"], data["sound_cooldown_sec"], 0.0, 10.0)
+        if "warp_ad_cooldown_min" in raw:
+            data["warp_ad_cooldown_min"] = _safe_int(raw["warp_ad_cooldown_min"], data["warp_ad_cooldown_min"], 1, 60)
+        if "popup_duration_sec" in raw:
+            data["popup_duration_sec"] = _safe_float(raw["popup_duration_sec"], data["popup_duration_sec"], 2.0, 15.0)
+        if "popup_opacity" in raw:
+            data["popup_opacity"] = _safe_float(raw["popup_opacity"], data["popup_opacity"], 0.65, 1.0)
+        if "popup_scale" in raw:
+            data["popup_scale"] = round(_safe_float(raw["popup_scale"], data["popup_scale"], 0.75, 1.50), 2)
+        if "popup_font_size" in raw:
+            data["popup_font_size"] = _safe_int(raw["popup_font_size"], data["popup_font_size"], 8, 16)
+
+        corner = raw.get("popup_corner", data["popup_corner"])
+        data["popup_corner"] = corner if corner in CORNER_LABELS else "bottom-right"
 
         for k in ("pm_sound_preset", "mod_sound_preset", "trigger_sound_preset"):
-            val = str(data[k])
+            val = str(raw.get(k, data[k])) if raw.get(k) is not None else data[k]
             if val in _LEGACY_PRESET_MAP:
                 val = _LEGACY_PRESET_MAP[val]
             if val not in SOUND_PRESETS:
@@ -240,10 +330,18 @@ def load_config(path: Path = CONFIG_PATH) -> NotifierConfig:
 
 
 def save_config(cfg: NotifierConfig, path: Path = CONFIG_PATH) -> None:
+    tmp_path = path.with_suffix(path.suffix + ".tmp")
     try:
-        path.write_text(
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(
             json.dumps(cfg.to_dict(), ensure_ascii=False, indent=2),
             encoding="utf-8",
         )
-    except Exception:
-        pass
+        os.replace(tmp_path, path)
+    except Exception as exc:
+        _log.warning("Failed to save config to %s: %s", path, exc)
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass

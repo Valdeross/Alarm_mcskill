@@ -16,6 +16,13 @@ from config import NotifierConfig
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 
+_GET_WINDOW_LONG = getattr(_user32, "GetWindowLongPtrW", _user32.GetWindowLongW)
+_SET_WINDOW_LONG = getattr(_user32, "SetWindowLongPtrW", _user32.SetWindowLongW)
+_GET_WINDOW_LONG.argtypes = [wintypes.HWND, ctypes.c_int]
+_GET_WINDOW_LONG.restype = ctypes.c_ssize_t
+_SET_WINDOW_LONG.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+_SET_WINDOW_LONG.restype = ctypes.c_ssize_t
+
 _user32.SetLayeredWindowAttributes.argtypes = [
     wintypes.HWND,
     wintypes.COLORREF,
@@ -118,12 +125,11 @@ class _ToastCard:
         self._after_id: Optional[str] = None
         self._hwnd: Optional[int] = None
 
-        # Ensure enough vertical height when user picks a large text size
-        min_h_for_font = 42 + self.font_size * 5 + (18 if payload.matched_triggers else 6)
-        base_h = max(CARD_H * self.popup_scale, min_h_for_font)
+        # Base height floor; actual height grows dynamically if text wraps at large font sizes
+        min_h = max(CARD_H * self.popup_scale, 42 + self.font_size * 3.5)
 
         self.w = max(1, int(round(CARD_W * self.scale)))
-        self.h = max(1, int(round(base_h * dpi_scale)))
+        self.h = max(1, int(round(min_h * dpi_scale)))
 
         self.win = tk.Toplevel(parent)
         self.win.withdraw()
@@ -142,9 +148,11 @@ class _ToastCard:
         self.canvas.pack(fill="both", expand=True)
 
         self._badge_geom = self._compute_badge_geom(payload.alert_kind)
+        self._draw_contents(min_h=self.h)
+        self.canvas.configure(width=self.w, height=self.h)
         self._bg_photo = self._build_card_bg(payload.alert_kind)
-        self.canvas.create_image(0, 0, anchor="nw", image=self._bg_photo)
-        self._draw_contents()
+        bg_id = self.canvas.create_image(0, 0, anchor="nw", image=self._bg_photo)
+        self.canvas.tag_lower(bg_id)
 
         if not click_through:
             self.canvas.bind("<Button-1>", lambda _e: self.dismiss())
@@ -200,7 +208,19 @@ class _ToastCard:
 
         return ImageTk.PhotoImage(img)
 
-    def _draw_contents(self) -> None:
+    def _fit_text_to_width(self, item_id: int, raw: str, max_x2: int) -> None:
+        text = raw
+        while len(text) > 3:
+            bb = self.canvas.bbox(item_id)
+            if not bb or bb[2] <= max_x2:
+                break
+            trimmed = text[:-2].rstrip()
+            if not trimmed:
+                break
+            text = trimmed + "…"
+            self.canvas.itemconfigure(item_id, text=text)
+
+    def _draw_contents(self, min_h: int) -> None:
         label, accent, _ = KIND_STYLE.get(self.payload.alert_kind, KIND_STYLE["PM"])
         bx, by, bw, bh = self._badge_geom
 
@@ -216,24 +236,9 @@ class _ToastCard:
             font=("Segoe UI", meta_pt, "bold"),
         )
 
-        # Sender + server tag
-        sender_text = self.payload.sender or "Система"
-        if len(sender_text) > 18:
-            sender_text = sender_text[:17] + "…"
-        title = f"{sender_text} · {self.payload.server}" if self.payload.server else sender_text
-
-        self.canvas.create_text(
-            bx + bw + self._s(8),
-            by + bh // 2,
-            anchor="w",
-            text=title,
-            fill=TEXT_PRIMARY,
-            font=("Segoe UI", title_pt, "bold"),
-        )
-
-        # Tabular timestamp right
+        # Tabular timestamp right (measure first so title never overlaps it)
         ts_text = self.payload.timestamp or ""
-        self.canvas.create_text(
+        ts_id = self.canvas.create_text(
             self.w - self._s(12),
             by + bh // 2,
             anchor="e",
@@ -241,37 +246,60 @@ class _ToastCard:
             fill=TEXT_MUTED,
             font=("Consolas", meta_pt),
         )
+        ts_bb = self.canvas.bbox(ts_id)
+        max_title_x2 = (ts_bb[0] - self._s(8)) if ts_bb else (self.w - self._s(64))
 
-        # Message text (2 lines max)
+        # Sender + server tag trimmed by actual pixel bounding box
+        sender_text = self.payload.sender or "Система"
+        title = f"{sender_text} · {self.payload.server}" if self.payload.server else sender_text
+        title_id = self.canvas.create_text(
+            bx + bw + self._s(8),
+            by + bh // 2,
+            anchor="w",
+            text=title,
+            fill=TEXT_PRIMARY,
+            font=("Segoe UI", title_pt, "bold"),
+        )
+        self._fit_text_to_width(title_id, title, max_title_x2)
+
+        # Message text (wrapped cleanly, card height expands to prevent overlap)
         msg = self.payload.text.strip() or "(пустое сообщение)"
-        self.canvas.create_text(
+        body_id = self.canvas.create_text(
             bx,
             by + bh + self._s(6),
             anchor="nw",
-            width=self.w - bx - self._s(12),
+            width=max(40, self.w - bx - self._s(12)),
             text=msg[:140] + ("…" if len(msg) > 140 else ""),
             fill=TEXT_BODY,
             font=("Segoe UI", body_pt),
         )
+        body_bb = self.canvas.bbox(body_id)
+        body_bottom = body_bb[3] if body_bb else (by + bh + self._s(26))
 
         if self.payload.matched_triggers:
             trig_str = "Триггер: " + ", ".join(self.payload.matched_triggers[:3])
-            if len(trig_str) > 42:
-                trig_str = trig_str[:41] + "…"
-            self.canvas.create_text(
+            trig_id = self.canvas.create_text(
                 bx,
-                self.h - self._s(8),
-                anchor="sw",
+                body_bottom + self._s(6),
+                anchor="nw",
                 text=trig_str,
                 fill=accent,
                 font=("Segoe UI", meta_pt),
             )
+            self._fit_text_to_width(trig_id, trig_str, self.w - self._s(12))
+            trig_bb = self.canvas.bbox(trig_id)
+            trig_h = (trig_bb[3] - trig_bb[1]) if trig_bb else self._s(16)
+            self.h = max(min_h, body_bottom + self._s(6) + trig_h + self._s(10))
+            self.canvas.coords(trig_id, bx, self.h - self._s(8))
+            self.canvas.itemconfigure(trig_id, anchor="sw")
+        else:
+            self.h = max(min_h, body_bottom + self._s(10))
 
     def _apply_win32_styles(self, opacity: float, click_through: bool) -> None:
         if not self._hwnd:
             return
         try:
-            ex = win32gui.GetWindowLong(self._hwnd, win32con.GWL_EXSTYLE)
+            ex = int(_GET_WINDOW_LONG(self._hwnd, win32con.GWL_EXSTYLE))
             ex |= (
                 win32con.WS_EX_LAYERED
                 | win32con.WS_EX_TOOLWINDOW
@@ -283,7 +311,7 @@ class _ToastCard:
                 ex |= win32con.WS_EX_TRANSPARENT
             else:
                 ex &= ~win32con.WS_EX_TRANSPARENT
-            win32gui.SetWindowLong(self._hwnd, win32con.GWL_EXSTYLE, ex)
+            _SET_WINDOW_LONG(self._hwnd, win32con.GWL_EXSTYLE, ex)
 
             alpha_byte = max(90, min(255, int(round(255 * opacity))))
             _user32.SetLayeredWindowAttributes(
@@ -361,6 +389,7 @@ class HudPopupManager:
         if not cfg.popup_enabled:
             return
 
+        self.scale = max(1.0, self.root.winfo_fpixels("1i") / 96.0)
         self._current_corner = cfg.popup_corner
 
         while len(self.cards) >= MAX_VISIBLE_CARDS:

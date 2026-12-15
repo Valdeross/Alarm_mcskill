@@ -16,11 +16,25 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable, Optional, Tuple
 
+import config
 from config import APP_VERSION, GITHUB_REPO
+from rules_detector import compile_rules_pack, get_active_pack, set_active_pack
 
 RAW_VERSION_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/version.json"
+RAW_TRIGGERS_PACK_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/triggers_pack.json"
 API_LATEST_URL = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
 FALLBACK_ZIP_URL = f"https://github.com/{GITHUB_REPO}/raw/main/release/McSkillChatTrigger_Release.zip"
+
+
+@dataclass
+class TriggersPackSyncResult:
+    updated: bool
+    version: str
+    rule_count: int
+    pattern_count: int
+    source: str
+    notes: str = ""
+    error: str = ""
 
 
 @dataclass
@@ -48,17 +62,100 @@ def is_newer_version(latest: str, current: str) -> bool:
     return a_pad > b_pad
 
 
-def _http_get_json(url: str, timeout: float = 6.0) -> dict:
-    req = urllib.request.Request(
-        url,
-        headers={
-            "User-Agent": f"McSkillChatTrigger/{APP_VERSION}",
-            "Accept": "application/json",
-        },
-    )
+def _http_get_json(url: str, timeout: float = 6.0, no_cache: bool = False) -> dict:
+    headers = {
+        "User-Agent": f"McSkillChatTrigger/{APP_VERSION}",
+        "Accept": "application/json",
+    }
+    if no_cache:
+        headers["Cache-Control"] = "no-cache"
+        headers["Pragma"] = "no-cache"
+    req = urllib.request.Request(url, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         data = resp.read().decode("utf-8", errors="replace")
     return json.loads(data)
+
+
+def sync_triggers_pack(
+    cache_path: Optional[Path] = None,
+    url: str = "",
+    force: bool = False,
+    timeout: float = 6.0,
+) -> TriggersPackSyncResult:
+    """
+    Download triggers_pack.json from GitHub, validate & compile it, atomically
+    cache it locally, and hot-reload the active rules detector without restarting.
+    """
+    current = get_active_pack()
+    target_cache = cache_path if cache_path is not None else config.TRIGGERS_PACK_CACHE_PATH
+    target_url = (url or "").strip() or RAW_TRIGGERS_PACK_URL
+
+    try:
+        payload = _http_get_json(target_url, timeout=timeout, no_cache=True)
+        new_pack = compile_rules_pack(payload, source="github")
+    except Exception as exc:
+        return TriggersPackSyncResult(
+            updated=False,
+            version=current.version,
+            rule_count=current.rule_count,
+            pattern_count=current.pattern_count,
+            source=current.source,
+            notes=current.notes,
+            error=str(exc) or "Не удалось загрузить пак триггеров",
+        )
+
+    if new_pack.sha256 == current.sha256 and (target_cache.is_file() or current.source == "bundled"):
+        return TriggersPackSyncResult(
+            updated=False,
+            version=current.version,
+            rule_count=current.rule_count,
+            pattern_count=current.pattern_count,
+            source=current.source,
+            notes=current.notes,
+        )
+    if not force and is_newer_version(current.version, new_pack.version):
+        return TriggersPackSyncResult(
+            updated=False,
+            version=current.version,
+            rule_count=current.rule_count,
+            pattern_count=current.pattern_count,
+            source=current.source,
+            notes=current.notes,
+        )
+
+    tmp_path = target_cache.with_suffix(".json.tmp")
+    try:
+        target_cache.parent.mkdir(parents=True, exist_ok=True)
+        tmp_path.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_path, target_cache)
+    except Exception as exc:
+        try:
+            if tmp_path.exists():
+                tmp_path.unlink()
+        except OSError:
+            pass
+        return TriggersPackSyncResult(
+            updated=False,
+            version=current.version,
+            rule_count=current.rule_count,
+            pattern_count=current.pattern_count,
+            source=current.source,
+            notes=current.notes,
+            error=f"Ошибка сохранения кэша пака: {exc}",
+        )
+
+    set_active_pack(new_pack)
+    return TriggersPackSyncResult(
+        updated=True,
+        version=new_pack.version,
+        rule_count=new_pack.rule_count,
+        pattern_count=new_pack.pattern_count,
+        source="github",
+        notes=new_pack.notes,
+    )
 
 
 def parse_update_payload(data: dict, current_version: str = APP_VERSION) -> UpdateInfo:
@@ -135,8 +232,18 @@ def prepare_update_from_zip(
     if extract_dir.exists():
         shutil.rmtree(extract_dir, ignore_errors=True)
     extract_dir.mkdir(parents=True, exist_ok=True)
+    extract_root = extract_dir.resolve()
 
     with zipfile.ZipFile(zip_path, "r") as zf:
+        bad_member = zf.testzip()
+        if bad_member is not None:
+            raise zipfile.BadZipFile(f"Повреждён файл в архиве: {bad_member}")
+        for info in zf.infolist():
+            dest = (extract_dir / info.filename).resolve()
+            try:
+                dest.relative_to(extract_root)
+            except ValueError as exc:
+                raise ValueError(f"Небезопасный путь в архиве обновления: {info.filename}") from exc
         zf.extractall(extract_dir)
 
     src_app_dir = extract_dir / "McSkillChatTrigger"
@@ -155,14 +262,24 @@ def prepare_update_from_zip(
     bat_content = (
         "@echo off\r\n"
         "chcp 65001 >nul\r\n"
-        "ping -n 2 127.0.0.1 >nul\r\n"
+        'cd /d "%TEMP%"\r\n'
+        "for /L %%i in (1,1,4) do (\r\n"
+        '    tasklist /FI "IMAGENAME eq McSkillChatTrigger.exe" 2>nul | find /I "McSkillChatTrigger.exe" >nul || goto :proc_gone\r\n'
+        "    ping -n 2 127.0.0.1 >nul\r\n"
+        ")\r\n"
         "taskkill /F /IM McSkillChatTrigger.exe >nul 2>&1\r\n"
         "ping -n 2 127.0.0.1 >nul\r\n"
-        f'if exist "{target_str}\\_internal" rmdir /S /Q "{target_str}\\_internal" >nul 2>&1\r\n'
+        ":proc_gone\r\n"
+        "for /L %%i in (1,1,5) do (\r\n"
+        f'    if not exist "{target_str}\\_internal" goto :clean_done\r\n'
+        f'    rmdir /S /Q "{target_str}\\_internal" >nul 2>&1\r\n'
+        "    if errorlevel 1 ping -n 2 127.0.0.1 >nul\r\n"
+        ")\r\n"
+        ":clean_done\r\n"
         f'if not exist "{target_str}" mkdir "{target_str}"\r\n'
         f'xcopy /E /I /Y "{src_str}\\*" "{target_str}\\" >nul\r\n'
         f'start "" "{target_str}\\McSkillChatTrigger.exe"\r\n'
-        f'start "" cmd /c "timeout /t 2 >nul & rmdir /S /Q ""{root_str}"""\r\n'
+        f'start "" cmd /c "cd /d ""%TEMP%"" & ping -n 3 127.0.0.1 >nul & rmdir /S /Q ""{root_str}"""\r\n'
     )
     bat_path.write_text(bat_content, encoding="utf-8")
     return bat_path
@@ -199,6 +316,9 @@ def download_and_launch_updater(
                 if progress_cb and total > 0:
                     pct = max(0, min(100, int(round((downloaded * 100) / total))))
                     progress_cb(pct)
+
+    if total > 0 and downloaded < total:
+        raise IOError(f"Неполная загрузка архива ({downloaded}/{total} байт)")
 
     if progress_cb:
         progress_cb(100)

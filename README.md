@@ -4,7 +4,7 @@
 
 ## Скачать и запустить (Windows 10 / 11, без установки Python)
 
-**[Скачать McSkillChatTrigger_Release.zip (v1.0.3, ~31 МБ)](https://github.com/Valdeross/Alarm_mcskill/raw/main/release/McSkillChatTrigger_Release.zip)**
+**[Скачать McSkillChatTrigger_Release.zip (v1.0.5, ~14.8 МБ)](https://github.com/Valdeross/Alarm_mcskill/raw/main/release/McSkillChatTrigger_Release.zip)**
 
 1. Скачайте и распакуйте `McSkillChatTrigger_Release.zip`.
 2. Запустите **`Install.bat`** (или сразу `McSkillChatTrigger\McSkillChatTrigger.exe`, если не нужна установка).
@@ -30,6 +30,7 @@
 - **Мини-окно (HUD) поверх игры**: `WS_EX_NOACTIVATE` (не сворачивает и не перехватывает управление в Minecraft), выбор угла экрана, прозрачности, длительности и режима «сквозь клики» (`Click-through`).
 - **Сворачивание в трей** и автоматическое определение активного клиента и ника игрока из `latest.log`.
 - **Автообновление с GitHub**: во вкладке **«Окно и система»** программа сама проверяет обновления (`Valdeross/Alarm_mcskill`), скачивает свежую сборку и заменяет старые файлы с сохранением ваших настроек. При установке новой версии через `Install.bat` старые файлы также зачищаются автоматически.
+- **Автообновление пака триггеров (`triggers_pack.json`)**: при запуске и каждые 30 минут утилита подтягивает свежую базу правил и триггеров напрямую с GitHub (`Valdeross/Alarm_mcskill/main/triggers_pack.json`) и применяет её на лету без перезапуска и пересборки `.exe`. Чтобы добавить новые слова или паттерны для всех пользователей, достаточно отредактировать списки `words`, `patterns` или `extra_triggers` в `triggers_pack.json` на GitHub.
 
 ## Установка на Windows 10 / 11
 1. Скачайте архив `McSkillChatTrigger_Release.zip` из раздела **Releases** (или соберите локально).

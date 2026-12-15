@@ -30,12 +30,14 @@ if not getattr(sys, "frozen", False):
         sys.path.insert(0, str(_src_dir))
 
 import logging
+import logging.handlers
+import queue
 import threading
 import time
 import tkinter as tk
 from dataclasses import dataclass
 from tkinter import filedialog
-from typing import Dict, List, Optional, Tuple
+from typing import Callable, Dict, List, Optional, Tuple
 
 import customtkinter as ctk
 import win32api
@@ -45,7 +47,13 @@ import win32gui
 import winerror
 from PIL import Image, ImageDraw
 
-from chat_parser import ChatMessage, LogTailer, evaluate_alert, parse_chat_line
+from chat_parser import (
+    ChatMessage,
+    LogTailer,
+    evaluate_alert,
+    find_invalid_regex_triggers,
+    parse_chat_line,
+)
 from config import (
     APP_DIR,
     APP_VERSION,
@@ -58,11 +66,21 @@ from config import (
 )
 from hud_popup import HudPopupManager, PopupPayload
 from process_watcher import ProcessState, inspect_runtime, launch_mcskill
-from rules_detector import WarpAdTracker
+from rules_detector import WarpAdTracker, get_active_pack, load_initial_pack
 from sound_player import compute_effective_volume, play_alert_sound, play_preset
-from updater import UpdateInfo, check_for_update, download_and_launch_updater
+from updater import (
+    TriggersPackSyncResult,
+    UpdateInfo,
+    check_for_update,
+    download_and_launch_updater,
+    sync_triggers_pack,
+)
 
 MUTEX_NAME = "Local\\McSkillChatNotifierMutex"
+WM_TRAY_CALLBACK = win32con.WM_USER + 20
+WM_TRAY_RESTORE = win32con.WM_USER + 21
+FLOOD_DEDUP_SEC = 12.0
+PACK_SYNC_INTERVAL_MS = 30 * 60 * 1000
 
 # Graphite neutral ramp (unslop)
 CLR_SIDEBAR = "#0F0F10"
@@ -89,17 +107,30 @@ log = logging.getLogger("mcskill_notifier")
 
 
 def _setup_logging() -> None:
-    logging.basicConfig(
-        filename=str(LOG_PATH),
-        level=logging.INFO,
-        format="%(asctime)s [%(levelname)s] %(message)s",
-        encoding="utf-8",
-    )
+    root_logger = logging.getLogger()
+    root_logger.setLevel(logging.INFO)
+    if any(isinstance(h, logging.handlers.RotatingFileHandler) for h in root_logger.handlers):
+        return
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        handler = logging.handlers.RotatingFileHandler(
+            str(LOG_PATH),
+            maxBytes=512 * 1024,
+            backupCount=2,
+            encoding="utf-8",
+        )
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s"))
+        root_logger.addHandler(handler)
+    except Exception:
+        pass
 
 
-def _create_app_icon_ico(target_ico: Path) -> Optional[Path]:
+def _create_app_icon_ico(target_ico: Path, overwrite: bool = False) -> Optional[Path]:
     """Generate a flat graphite + amber 32x32 ICO file without neon glows."""
     try:
+        if not overwrite and target_ico.is_file() and target_ico.stat().st_size > 0:
+            return target_ico
+        target_ico.parent.mkdir(parents=True, exist_ok=True)
         img = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
         draw = ImageDraw.Draw(img)
         draw.rounded_rectangle((4, 4, 60, 60), radius=14, fill="#19191B", outline="#343438", width=3)
@@ -139,17 +170,48 @@ class Win32TrayController:
         self.ico_path = ico_path
         self.active = False
         self._hwnd: Optional[int] = None
+        self._hicon: int = 0
+        self._owns_hicon = False
+        self._msg_taskbar_created: int = 0
         self._thread: Optional[threading.Thread] = None
         self._ready = threading.Event()
 
     def start(self) -> bool:
         self._thread = threading.Thread(target=self._run, daemon=True)
         self._thread.start()
-        self._ready.wait(timeout=1.5)
+        self._ready.wait(timeout=2.0)
         return self.active
 
+    def _register_notify_icon(self, retries: int = 3) -> bool:
+        if not self._hwnd or not self._hicon:
+            return False
+        nid = (
+            self._hwnd,
+            1,
+            win32gui.NIF_ICON | win32gui.NIF_MESSAGE | win32gui.NIF_TIP,
+            WM_TRAY_CALLBACK,
+            self._hicon,
+            "McSkill Chat Trigger",
+        )
+        last_exc: Optional[Exception] = None
+        for attempt in range(max(1, retries)):
+            try:
+                win32gui.Shell_NotifyIcon(win32gui.NIM_ADD, nid)
+                self.active = True
+                return True
+            except Exception as exc:
+                last_exc = exc
+                if attempt + 1 < retries:
+                    time.sleep(0.35)
+        self.active = False
+        if last_exc is not None:
+            log.info("Tray icon unavailable, using taskbar minimize: %s", last_exc)
+        return False
+
     def _run(self) -> None:
+        pump_needed = False
         try:
+            self._msg_taskbar_created = win32gui.RegisterWindowMessage("TaskbarCreated")
             wc = win32gui.WNDCLASS()
             hinst = win32api.GetModuleHandle(None)
             wc.hInstance = hinst
@@ -174,59 +236,63 @@ class Win32TrayController:
                 None,
             )
             self._hwnd = hwnd
+            pump_needed = bool(hwnd)
 
             hicon = 0
             if self.ico_path and self.ico_path.is_file():
                 try:
+                    cx = win32api.GetSystemMetrics(win32con.SM_CXSMICON) or 16
+                    cy = win32api.GetSystemMetrics(win32con.SM_CYSMICON) or 16
                     hicon = win32gui.LoadImage(
-                        hinst,
+                        0,
                         str(self.ico_path),
                         win32con.IMAGE_ICON,
-                        16,
-                        16,
+                        cx,
+                        cy,
                         win32con.LR_LOADFROMFILE,
                     )
+                    if hicon:
+                        self._owns_hicon = True
                 except Exception:
                     hicon = 0
             if not hicon:
                 hicon = win32gui.LoadIcon(0, win32con.IDI_APPLICATION)
+                self._owns_hicon = False
+            self._hicon = hicon
 
-            nid = (
-                hwnd,
-                1,
-                win32gui.NIF_ICON | win32gui.NIF_MESSAGE | win32gui.NIF_TIP,
-                win32con.WM_USER + 20,
-                hicon,
-                "McSkill Chat Trigger",
-            )
-            win32gui.Shell_NotifyIcon(win32gui.NIM_ADD, nid)
-            self.active = True
+            self._register_notify_icon(retries=3)
         except Exception as exc:
-            log.info("Tray icon unavailable, using taskbar minimize: %s", exc)
+            log.info("Tray controller init error: %s", exc)
             self.active = False
         finally:
             self._ready.set()
 
-        if self.active:
+        if pump_needed:
             win32gui.PumpMessages()
 
     def _wndproc(self, hwnd: int, msg: int, wparam: int, lparam: int) -> int:
-        if msg == win32con.WM_USER + 20:
+        if self._msg_taskbar_created and msg == self._msg_taskbar_created:
+            self._register_notify_icon(retries=2)
+            return 0
+        if msg == WM_TRAY_RESTORE:
+            self.app.post_ui(self.app.restore_from_tray)
+            return 0
+        if msg == WM_TRAY_CALLBACK:
             if lparam in (win32con.WM_LBUTTONDBLCLK, win32con.WM_LBUTTONUP):
-                self.app.root.after(0, self.app.restore_from_tray)
+                self.app.post_ui(self.app.restore_from_tray)
             elif lparam == win32con.WM_RBUTTONUP:
                 self._show_menu(hwnd)
             return 0
         if msg == win32con.WM_COMMAND:
             cmd = win32api.LOWORD(wparam)
             if cmd == 1001:
-                self.app.root.after(0, self.app.restore_from_tray)
+                self.app.post_ui(self.app.restore_from_tray)
             elif cmd == 1002:
-                self.app.root.after(0, self.app.trigger_test_alert)
+                self.app.post_ui(self.app.trigger_test_alert)
             elif cmd == 1003:
-                self.app.root.after(0, self.app.toggle_pause)
+                self.app.post_ui(self.app.toggle_pause)
             elif cmd == 1004:
-                self.app.root.after(0, self.app.quit_app)
+                self.app.post_ui(self.app.quit_app)
             return 0
         if msg == win32con.WM_DESTROY:
             win32gui.PostQuitMessage(0)
@@ -235,24 +301,30 @@ class Win32TrayController:
 
     def _show_menu(self, hwnd: int) -> None:
         menu = win32gui.CreatePopupMenu()
-        pause_label = "Возобновить мониторинг" if self.app.paused else "Пауза мониторинга"
-        win32gui.AppendMenu(menu, win32con.MF_STRING, 1001, "Открыть окно")
-        win32gui.AppendMenu(menu, win32con.MF_STRING, 1002, "Проверить оповещение")
-        win32gui.AppendMenu(menu, win32con.MF_STRING, 1003, pause_label)
-        win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 0, "")
-        win32gui.AppendMenu(menu, win32con.MF_STRING, 1004, "Выход")
-        pos = win32gui.GetCursorPos()
-        win32gui.SetForegroundWindow(hwnd)
-        win32gui.TrackPopupMenu(
-            menu,
-            win32con.TPM_LEFTALIGN | win32con.TPM_BOTTOMALIGN,
-            pos[0],
-            pos[1],
-            0,
-            hwnd,
-            None,
-        )
-        win32gui.PostMessage(hwnd, win32con.WM_NULL, 0, 0)
+        try:
+            pause_label = "Возобновить мониторинг" if self.app.paused else "Пауза мониторинга"
+            win32gui.AppendMenu(menu, win32con.MF_STRING, 1001, "Открыть окно")
+            win32gui.AppendMenu(menu, win32con.MF_STRING, 1002, "Проверить оповещение")
+            win32gui.AppendMenu(menu, win32con.MF_STRING, 1003, pause_label)
+            win32gui.AppendMenu(menu, win32con.MF_SEPARATOR, 0, "")
+            win32gui.AppendMenu(menu, win32con.MF_STRING, 1004, "Выход")
+            pos = win32gui.GetCursorPos()
+            win32gui.SetForegroundWindow(hwnd)
+            win32gui.TrackPopupMenu(
+                menu,
+                win32con.TPM_LEFTALIGN | win32con.TPM_BOTTOMALIGN,
+                pos[0],
+                pos[1],
+                0,
+                hwnd,
+                None,
+            )
+            win32gui.PostMessage(hwnd, win32con.WM_NULL, 0, 0)
+        finally:
+            try:
+                win32gui.DestroyMenu(menu)
+            except Exception:
+                pass
 
     def stop(self) -> None:
         if self.active and self._hwnd:
@@ -260,11 +332,20 @@ class Win32TrayController:
                 win32gui.Shell_NotifyIcon(win32gui.NIM_DELETE, (self._hwnd, 1))
             except Exception:
                 pass
+            self.active = False
+        if self._hwnd:
             try:
                 win32gui.PostMessage(self._hwnd, win32con.WM_CLOSE, 0, 0)
             except Exception:
                 pass
-            self.active = False
+            self._hwnd = None
+        if self._owns_hicon and self._hicon:
+            try:
+                win32gui.DestroyIcon(self._hicon)
+            except Exception:
+                pass
+            self._hicon = 0
+            self._owns_hicon = False
 
 
 @dataclass
@@ -280,6 +361,7 @@ class HistoryEntry:
 class McSkillNotifierApp:
     def __init__(self) -> None:
         self.cfg: NotifierConfig = load_config()
+        load_initial_pack()
         self.tailer = LogTailer()
         self.warp_tracker = WarpAdTracker()
         self.proc_state: Optional[ProcessState] = None
@@ -290,6 +372,10 @@ class McSkillNotifierApp:
         self._preview_after_id: Optional[str] = None
         self._pending_update: Optional[UpdateInfo] = None
         self._updating = False
+        self._syncing_pack = False
+        self._ui_queue: queue.SimpleQueue[Callable[[], None]] = queue.SimpleQueue()
+        self._recent_alerts: Dict[Tuple[str, str, str], float] = {}
+        self._history_has_placeholder = True
 
         self._history: List[HistoryEntry] = []
         self._history_filter = "Все"
@@ -329,9 +415,35 @@ class McSkillNotifierApp:
         self.root.protocol("WM_DELETE_WINDOW", self._on_close_requested)
 
         self._poll_processes(initial=True)
+        self.root.after(120, self._tick_ui_queue)
         self.root.after(250, self._tick_tail)
         self.root.after(2500, self._tick_processes)
+        if self.cfg.auto_update_triggers_pack:
+            self.root.after(2500, lambda: self._start_pack_sync(silent=True))
+        self.root.after(PACK_SYNC_INTERVAL_MS, self._tick_pack_sync)
         self.root.after(4000, lambda: self._start_update_check(silent=True))
+
+    def post_ui(self, fn: Callable[[], None]) -> None:
+        """Thread-safe handoff from background threads into Tk mainloop."""
+        if not self._closing:
+            self._ui_queue.put(fn)
+
+    def _drain_ui_queue(self) -> None:
+        while not self._closing:
+            try:
+                fn = self._ui_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                fn()
+            except Exception as exc:
+                log.warning("UI callback error: %s", exc)
+
+    def _tick_ui_queue(self) -> None:
+        if self._closing:
+            return
+        self._drain_ui_queue()
+        self.root.after(120, self._tick_ui_queue)
 
     # ------------------------------------------------------------------
     # Shell Layout (Left Navigation Rail + Main Content Workspace)
@@ -860,7 +972,7 @@ class McSkillNotifierApp:
             th,
             text="Regex",
             variable=self.var_use_regex,
-            command=self._save_ui_to_cfg,
+            command=self._on_regex_toggled,
             width=70,
             corner_radius=6,
             fg_color=CLR_ACCENT,
@@ -1391,7 +1503,7 @@ class McSkillNotifierApp:
             progress_color=CLR_OK,
             variable=self.var_only_java,
             command=self._save_ui_to_cfg,
-        ).pack(anchor="w", padx=16, pady=(0, 5))
+        ).pack(anchor="w", padx=16, pady=(0, 4))
 
         self.var_min_tray = ctk.BooleanVar(value=True)
         ctk.CTkSwitch(
@@ -1400,37 +1512,92 @@ class McSkillNotifierApp:
             progress_color=CLR_OK,
             variable=self.var_min_tray,
             command=self._save_ui_to_cfg,
-        ).pack(anchor="w", padx=16, pady=(0, 8))
+        ).pack(anchor="w", padx=16, pady=(0, 6))
 
         e_row = ctk.CTkFrame(sys_card, fg_color="transparent")
-        e_row.pack(fill="x", padx=16, pady=(0, 6))
+        e_row.pack(fill="x", padx=16, pady=(0, 4))
         e_row.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(e_row, text="McSkill.exe", width=84, anchor="w", text_color=CLR_SEC).grid(row=0, column=0, sticky="w")
         self.entry_exe = ctk.CTkEntry(
-            e_row, height=30, corner_radius=8, fg_color=CLR_BG, border_color=CLR_BORDER_STRONG
+            e_row, height=28, corner_radius=8, fg_color=CLR_BG, border_color=CLR_BORDER_STRONG
         )
-        self.entry_exe.grid(row=0, column=1, sticky="ew", padx=(8, 0))
+        self.entry_exe.grid(row=0, column=1, sticky="ew", padx=(8, 8))
         self.entry_exe.bind("<FocusOut>", lambda _e: self._save_ui_to_cfg())
+        ctk.CTkButton(
+            e_row,
+            text="Обзор",
+            width=68,
+            height=28,
+            corner_radius=8,
+            fg_color=CLR_RAISED,
+            hover_color=CLR_HOVER,
+            border_width=1,
+            border_color=CLR_BORDER_STRONG,
+            text_color=CLR_TEXT,
+            command=self._choose_exe,
+        ).grid(row=0, column=2, sticky="e")
+
+        cl_row = ctk.CTkFrame(sys_card, fg_color="transparent")
+        cl_row.pack(fill="x", padx=16, pady=(0, 4))
+        cl_row.grid_columnconfigure(1, weight=1)
+        ctk.CTkLabel(cl_row, text="clients", width=84, anchor="w", text_color=CLR_SEC).grid(row=0, column=0, sticky="w")
+        self.entry_clients = ctk.CTkEntry(
+            cl_row,
+            height=28,
+            corner_radius=8,
+            fg_color=CLR_BG,
+            border_color=CLR_BORDER_STRONG,
+            placeholder_text="Папка клиентов McSkill",
+        )
+        self.entry_clients.grid(row=0, column=1, sticky="ew", padx=(8, 8))
+        self.entry_clients.bind("<FocusOut>", lambda _e: self._on_clients_dir_changed())
+        self.entry_clients.bind("<Return>", lambda _e: self._on_clients_dir_changed())
+        ctk.CTkButton(
+            cl_row,
+            text="Обзор",
+            width=68,
+            height=28,
+            corner_radius=8,
+            fg_color=CLR_RAISED,
+            hover_color=CLR_HOVER,
+            border_width=1,
+            border_color=CLR_BORDER_STRONG,
+            text_color=CLR_TEXT,
+            command=self._choose_clients_dir,
+        ).grid(row=0, column=2, sticky="e")
 
         l_row = ctk.CTkFrame(sys_card, fg_color="transparent")
-        l_row.pack(fill="x", padx=16, pady=(0, 10))
+        l_row.pack(fill="x", padx=16, pady=(0, 8))
         l_row.grid_columnconfigure(1, weight=1)
         ctk.CTkLabel(l_row, text="latest.log", width=84, anchor="w", text_color=CLR_SEC).grid(row=0, column=0, sticky="w")
         self.entry_custom_log = ctk.CTkEntry(
             l_row,
-            height=30,
+            height=28,
             corner_radius=8,
             fg_color=CLR_BG,
             border_color=CLR_BORDER_STRONG,
             placeholder_text="Автопоиск активного клиента",
         )
-        self.entry_custom_log.grid(row=0, column=1, sticky="ew", padx=(8, 8))
+        self.entry_custom_log.grid(row=0, column=1, sticky="ew", padx=(8, 6))
         self.entry_custom_log.bind("<FocusOut>", lambda _e: self._save_ui_to_cfg())
         ctk.CTkButton(
             l_row,
+            text="Авто",
+            width=54,
+            height=28,
+            corner_radius=8,
+            fg_color=CLR_RAISED,
+            hover_color=CLR_HOVER,
+            border_width=1,
+            border_color=CLR_BORDER_STRONG,
+            text_color=CLR_SEC,
+            command=self._clear_custom_log,
+        ).grid(row=0, column=2, padx=(0, 6))
+        ctk.CTkButton(
+            l_row,
             text="Обзор",
-            width=72,
-            height=30,
+            width=68,
+            height=28,
             corner_radius=8,
             fg_color=CLR_RAISED,
             hover_color=CLR_HOVER,
@@ -1438,7 +1605,7 @@ class McSkillNotifierApp:
             border_color=CLR_BORDER_STRONG,
             text_color=CLR_TEXT,
             command=self._choose_log,
-        ).grid(row=0, column=2, sticky="e")
+        ).grid(row=0, column=3, sticky="e")
 
         # Right column: Live HUD Screen Preview Stage
         right = ctk.CTkFrame(body, fg_color=CLR_CARD, corner_radius=12, border_width=1, border_color=CLR_BORDER)
@@ -1449,62 +1616,62 @@ class McSkillNotifierApp:
             text="Предпросмотр на экране",
             font=ctk.CTkFont(family=FONT_UI, size=14, weight="bold"),
             text_color=CLR_TEXT,
-        ).pack(anchor="w", padx=16, pady=(12, 4))
+        ).pack(anchor="w", padx=16, pady=(10, 2))
         ctk.CTkLabel(
             right,
             text="Показывает позицию и вид мини-окна поверх клиента",
             font=ctk.CTkFont(size=12),
             text_color=CLR_MUTED,
-        ).pack(anchor="w", padx=16, pady=(0, 12))
+        ).pack(anchor="w", padx=16, pady=(0, 8))
 
         self.preview_canvas = tk.Canvas(
             right,
             bg="#0C0C0D",
-            height=176,
+            height=148,
             highlightthickness=1,
             highlightbackground=CLR_BORDER,
             bd=0,
         )
-        self.preview_canvas.pack(fill="x", padx=16, pady=(0, 10))
+        self.preview_canvas.pack(fill="x", padx=16, pady=(0, 8))
         self.preview_canvas.bind("<Configure>", lambda _e: self._schedule_preview_draw())
 
         ctk.CTkButton(
             right,
             text="Показать на экране",
-            height=34,
+            height=32,
             corner_radius=8,
             fg_color=CLR_TEXT,
             hover_color="#D4D4D8",
             text_color=CLR_BG,
             font=ctk.CTkFont(family=FONT_UI, size=13, weight="bold"),
             command=self.trigger_test_alert,
-        ).pack(fill="x", padx=16, pady=(0, 14))
+        ).pack(fill="x", padx=16, pady=(0, 10))
 
         # Hairline divider + GitHub Updater block
         ctk.CTkFrame(right, height=1, fg_color=CLR_BORDER, corner_radius=0).pack(
-            fill="x", padx=16, pady=(0, 12)
+            fill="x", padx=16, pady=(0, 8)
         )
 
         ctk.CTkLabel(
             right,
             text="Обновление с GitHub",
-            font=ctk.CTkFont(family=FONT_UI, size=14, weight="bold"),
+            font=ctk.CTkFont(family=FONT_UI, size=13, weight="bold"),
             text_color=CLR_TEXT,
-        ).pack(anchor="w", padx=16, pady=(0, 4))
+        ).pack(anchor="w", padx=16, pady=(0, 2))
 
         self.lbl_update_status = ctk.CTkLabel(
             right,
             text=f"Версия {APP_VERSION} · актуальна",
-            font=ctk.CTkFont(family=FONT_MONO, size=12),
+            font=ctk.CTkFont(family=FONT_MONO, size=11),
             text_color=CLR_SEC,
             anchor="w",
         )
-        self.lbl_update_status.pack(fill="x", padx=16, pady=(0, 10))
+        self.lbl_update_status.pack(fill="x", padx=16, pady=(0, 6))
 
         self.btn_update_action = ctk.CTkButton(
             right,
             text="Проверить обновления",
-            height=32,
+            height=30,
             corner_radius=8,
             fg_color=CLR_RAISED,
             hover_color=CLR_HOVER,
@@ -1514,7 +1681,55 @@ class McSkillNotifierApp:
             font=ctk.CTkFont(family=FONT_UI, size=12),
             command=self._on_update_button_clicked,
         )
-        self.btn_update_action.pack(fill="x", padx=16, pady=(0, 14))
+        self.btn_update_action.pack(fill="x", padx=16, pady=(0, 10))
+
+        # Hairline divider + Auto-updating Triggers Pack block
+        ctk.CTkFrame(right, height=1, fg_color=CLR_BORDER, corner_radius=0).pack(
+            fill="x", padx=16, pady=(0, 8)
+        )
+
+        pack_hdr = ctk.CTkFrame(right, fg_color="transparent")
+        pack_hdr.pack(fill="x", padx=16, pady=(0, 2))
+        ctk.CTkLabel(
+            pack_hdr,
+            text="Пак триггеров",
+            font=ctk.CTkFont(family=FONT_UI, size=13, weight="bold"),
+            text_color=CLR_TEXT,
+        ).pack(side="left")
+        self.var_auto_pack = ctk.BooleanVar(value=True)
+        ctk.CTkSwitch(
+            pack_hdr,
+            text="Авто",
+            width=44,
+            progress_color=CLR_OK,
+            variable=self.var_auto_pack,
+            command=self._save_ui_to_cfg,
+        ).pack(side="right")
+
+        pack_now = get_active_pack()
+        self.lbl_pack_status = ctk.CTkLabel(
+            right,
+            text=f"v{pack_now.version} · {pack_now.pattern_count} правил",
+            font=ctk.CTkFont(family=FONT_MONO, size=11),
+            text_color=CLR_SEC,
+            anchor="w",
+        )
+        self.lbl_pack_status.pack(fill="x", padx=16, pady=(0, 6))
+
+        self.btn_pack_update = ctk.CTkButton(
+            right,
+            text="Обновить пак триггеров",
+            height=30,
+            corner_radius=8,
+            fg_color=CLR_RAISED,
+            hover_color=CLR_HOVER,
+            border_width=1,
+            border_color=CLR_BORDER_STRONG,
+            text_color=CLR_TEXT,
+            font=ctk.CTkFont(family=FONT_UI, size=12),
+            command=lambda: self._start_pack_sync(silent=False, force=True),
+        )
+        self.btn_pack_update.pack(fill="x", padx=16, pady=(0, 10))
 
         return page
 
@@ -1534,6 +1749,8 @@ class McSkillNotifierApp:
             ).pack(anchor="w", padx=12, pady=12)
             return
 
+        invalid_regex = set(find_invalid_regex_triggers(self.cfg.triggers)) if self.cfg.use_regex else set()
+
         # Pack chips into wrapping rows cleanly
         row_frame = ctk.CTkFrame(self.chips_container, fg_color="transparent")
         row_frame.pack(fill="x", padx=8, pady=8)
@@ -1547,12 +1764,13 @@ class McSkillNotifierApp:
                 row_frame.pack(fill="x", padx=8, pady=(0, 8))
                 col_used = 0
 
+            is_bad = word in invalid_regex
             chip = ctk.CTkFrame(
                 row_frame,
                 fg_color=CLR_RAISED,
                 corner_radius=6,
                 border_width=1,
-                border_color=CLR_BORDER_STRONG,
+                border_color=CLR_ERR if is_bad else CLR_BORDER_STRONG,
             )
             chip.pack(side="left", padx=(0, 6))
             ctk.CTkLabel(
@@ -1574,6 +1792,10 @@ class McSkillNotifierApp:
                 command=lambda w=word: self._remove_trigger_chip(w),
             ).pack(side="left", padx=(0, 4), pady=2)
             col_used += est_len
+
+    def _on_regex_toggled(self) -> None:
+        self._save_ui_to_cfg()
+        self._render_trigger_chips()
 
     def _remove_trigger_chip(self, word: str) -> None:
         self.cfg.triggers = [t for t in self.cfg.triggers if t != word]
@@ -1674,40 +1896,64 @@ class McSkillNotifierApp:
                 font=(FONT_UI, 7),
             )
 
+    def _format_history_line(self, e: HistoryEntry) -> str:
+        kind_label = {"PM": "ЛС     ", "MOD": "МОДЕР  ", "TRIGGER": "ТРИГГЕР", "SYS": "СИСТЕМА"}
+        srv = f"[{e.server}] " if e.server else ""
+        trig = f"  [триггер: {', '.join(e.triggers)}]" if e.triggers else ""
+        tag = kind_label.get(e.kind, e.kind)
+        sender = f"{e.sender}: " if e.sender else ""
+        return f"{e.timestamp}  {tag}  {srv}{sender}{e.text}{trig}\n"
+
+    def _matches_history_filter(self, e: HistoryEntry) -> bool:
+        flt_map = {"ЛС": "PM", "Модер": "MOD", "Триггеры": "TRIGGER"}
+        wanted = flt_map.get(self._history_filter)
+        return wanted is None or e.kind == wanted
+
     def _on_history_filter_changed(self, value: str) -> None:
         self._history_filter = value
         self._render_history_box()
 
     def _append_history_entry(self, entry: HistoryEntry) -> None:
+        trimmed = len(self._history) >= 300
         self._history.append(entry)
-        if len(self._history) > 300:
+        if trimmed:
             self._history = self._history[-300:]
         count = sum(1 for e in self._history if e.kind != "SYS")
         self.lbl_stat_count.configure(text=str(count))
-        self._render_history_box()
+
+        if not self._matches_history_filter(entry):
+            return
+
+        if trimmed or self._history_has_placeholder:
+            self._render_history_box()
+            return
+
+        at_bottom = True
+        try:
+            at_bottom = self.txt_history.yview()[1] >= 0.97
+        except Exception:
+            pass
+        self.txt_history.configure(state="normal")
+        self.txt_history.insert("end", self._format_history_line(entry))
+        if at_bottom:
+            self.txt_history.see("end")
+        self.txt_history.configure(state="disabled")
 
     def _render_history_box(self) -> None:
-        flt_map = {"ЛС": "PM", "Модер": "MOD", "Триггеры": "TRIGGER"}
-        wanted = flt_map.get(self._history_filter)
-
-        items = [e for e in self._history if wanted is None or e.kind == wanted]
+        items = [e for e in self._history if self._matches_history_filter(e)]
 
         self.txt_history.configure(state="normal")
         self.txt_history.delete("1.0", "end")
         if not items:
+            self._history_has_placeholder = True
             self.txt_history.insert(
                 "end",
                 "Событий пока нет. Мониторинг ожидает входящие ЛС, сообщения модер-чата или триггер-слова.\n"
                 "Нажмите «Проверить оповещение», чтобы оценить звук и мини-окно.",
             )
         else:
-            kind_label = {"PM": "ЛС     ", "MOD": "МОДЕР  ", "TRIGGER": "ТРИГГЕР", "SYS": "СИСТЕМА"}
-            for e in items:
-                srv = f"[{e.server}] " if e.server else ""
-                trig = f"  [триггер: {', '.join(e.triggers)}]" if e.triggers else ""
-                tag = kind_label.get(e.kind, e.kind)
-                sender = f"{e.sender}: " if e.sender else ""
-                self.txt_history.insert("end", f"{e.timestamp}  {tag}  {srv}{sender}{e.text}{trig}\n")
+            self._history_has_placeholder = False
+            self.txt_history.insert("end", "".join(self._format_history_line(e) for e in items))
             self.txt_history.see("end")
         self.txt_history.configure(state="disabled")
 
@@ -1779,9 +2025,13 @@ class McSkillNotifierApp:
             self.lbl_popup_font_val.configure(text=f"{c.popup_font_size} pt")
             self.var_click_through.set(c.popup_click_through)
             self.var_min_tray.set(c.minimize_to_tray)
+            self.var_auto_pack.set(c.auto_update_triggers_pack)
+            self._refresh_pack_status_label()
 
             self.entry_exe.delete(0, "end")
             self.entry_exe.insert(0, c.mcskill_exe_path)
+            self.entry_clients.delete(0, "end")
+            self.entry_clients.insert(0, c.clients_dir)
             self.entry_custom_log.delete(0, "end")
             if c.custom_log_path:
                 self.entry_custom_log.insert(0, c.custom_log_path)
@@ -1827,8 +2077,10 @@ class McSkillNotifierApp:
         c.popup_font_size = int(round(self.slider_popup_font.get()))
         c.popup_click_through = bool(self.var_click_through.get())
         c.minimize_to_tray = bool(self.var_min_tray.get())
+        c.auto_update_triggers_pack = bool(self.var_auto_pack.get())
 
         c.mcskill_exe_path = self.entry_exe.get().strip()
+        c.clients_dir = self.entry_clients.get().strip() or c.clients_dir
         c.custom_log_path = self.entry_custom_log.get().strip()
 
         if immediate:
@@ -1913,7 +2165,7 @@ class McSkillNotifierApp:
         def _worker() -> None:
             info = check_for_update(APP_VERSION)
             if not self._closing:
-                self.root.after(0, lambda: self._on_update_checked(info, silent))
+                self.post_ui(lambda: self._on_update_checked(info, silent))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -1962,27 +2214,27 @@ class McSkillNotifierApp:
     def _start_update_install(self, info: UpdateInfo) -> None:
         if self._updating or not info.download_url:
             return
+        self._save_ui_to_cfg(immediate=True)
         self._updating = True
         self.btn_update_action.configure(state="disabled", text="Загрузка…")
         self.lbl_update_status.configure(text="Скачивание с GitHub… 0%", text_color=CLR_SEC)
 
         def _progress(pct: int) -> None:
             if not self._closing:
-                self.root.after(
-                    0,
+                self.post_ui(
                     lambda p=pct: self.lbl_update_status.configure(
                         text=f"Скачивание с GitHub… {p}%"
-                    ),
+                    )
                 )
 
         def _worker() -> None:
             try:
                 download_and_launch_updater(info.download_url, progress_cb=_progress)
                 if not self._closing:
-                    self.root.after(0, self.quit_app)
+                    self.post_ui(self.quit_app)
             except Exception as exc:
                 if not self._closing:
-                    self.root.after(0, lambda err=str(exc): self._on_update_failed(err))
+                    self.post_ui(lambda err=str(exc): self._on_update_failed(err))
 
         threading.Thread(target=_worker, daemon=True).start()
 
@@ -1990,6 +2242,68 @@ class McSkillNotifierApp:
         self._updating = False
         self.btn_update_action.configure(state="normal", text="Повторить обновление")
         self.lbl_update_status.configure(text=f"Ошибка: {err[:42]}", text_color=CLR_ERR)
+
+    # ------------------------------------------------------------------
+    # Remote Triggers Pack Sync (Hot-Reload without App Restart)
+    # ------------------------------------------------------------------
+    def _refresh_pack_status_label(self, suffix: str = "", color: str = CLR_SEC) -> None:
+        pack = get_active_pack()
+        base = f"v{pack.version} · {pack.pattern_count} правил"
+        text = f"{base} · {suffix}" if suffix else base
+        self.lbl_pack_status.configure(text=text, text_color=color)
+
+    def _tick_pack_sync(self) -> None:
+        if self._closing:
+            return
+        if self.cfg.auto_update_triggers_pack:
+            self._start_pack_sync(silent=True)
+        self.root.after(PACK_SYNC_INTERVAL_MS, self._tick_pack_sync)
+
+    def _start_pack_sync(self, silent: bool = False, force: bool = False) -> None:
+        if self._closing or self._syncing_pack:
+            return
+        self._syncing_pack = True
+        if not silent:
+            self.lbl_pack_status.configure(text="Загрузка с GitHub…", text_color=CLR_SEC)
+            self.btn_pack_update.configure(state="disabled")
+
+        pack_url = self.cfg.triggers_pack_url
+
+        def _worker() -> None:
+            res = sync_triggers_pack(url=pack_url, force=force)
+            if not self._closing:
+                self.post_ui(lambda: self._on_pack_synced(res, silent))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _on_pack_synced(self, res: TriggersPackSyncResult, silent: bool) -> None:
+        self._syncing_pack = False
+        if self._closing:
+            return
+        self.btn_pack_update.configure(state="normal")
+        if res.error:
+            log.warning("Triggers pack sync failed: %s", res.error)
+            if not silent:
+                self._refresh_pack_status_label(suffix="ошибка сети", color=CLR_ERR)
+            return
+
+        if res.updated:
+            self._refresh_pack_status_label(suffix="обновлён", color=CLR_OK)
+            self._append_history_entry(
+                HistoryEntry(
+                    timestamp=time.strftime("%H:%M:%S"),
+                    kind="SYS",
+                    server="",
+                    sender="",
+                    text=(
+                        f"Пак триггеров обновлён с GitHub: v{res.version} "
+                        f"({res.rule_count} категорий, {res.pattern_count} правил)"
+                    ),
+                    triggers=[],
+                )
+            )
+        elif not silent:
+            self._refresh_pack_status_label(suffix="актуален", color=CLR_OK)
 
     def _choose_wav(self) -> None:
         path = filedialog.askopenfilename(
@@ -2000,6 +2314,35 @@ class McSkillNotifierApp:
             self.entry_wav.delete(0, "end")
             self.entry_wav.insert(0, path)
             self._save_ui_to_cfg()
+
+    def _choose_exe(self) -> None:
+        path = filedialog.askopenfilename(
+            title="Выберите McSkill.exe",
+            filetypes=[("McSkill Launcher", "*.exe"), ("Все файлы", "*.*")],
+        )
+        if path:
+            self.entry_exe.delete(0, "end")
+            self.entry_exe.insert(0, path)
+            self._save_ui_to_cfg()
+
+    def _choose_clients_dir(self) -> None:
+        chosen = filedialog.askdirectory(
+            initialdir=self.entry_clients.get().strip() or None,
+            title="Выберите папку клиентов (clients)",
+        )
+        if chosen:
+            self.entry_clients.delete(0, "end")
+            self.entry_clients.insert(0, chosen)
+            self._on_clients_dir_changed()
+
+    def _on_clients_dir_changed(self) -> None:
+        self._save_ui_to_cfg()
+        self._poll_processes(initial=True)
+
+    def _clear_custom_log(self) -> None:
+        self.entry_custom_log.delete(0, "end")
+        self._save_ui_to_cfg()
+        self._poll_processes(initial=True)
 
     def _choose_log(self) -> None:
         path = filedialog.askopenfilename(
@@ -2128,6 +2471,7 @@ class McSkillNotifierApp:
         if self._closing:
             return
 
+        self._drain_ui_queue()
         if not self.paused and self.proc_state:
             should_read = (not self.cfg.only_when_java_running) or self.proc_state.java_running
             if should_read:
@@ -2146,6 +2490,18 @@ class McSkillNotifierApp:
         )
         if not should_notify:
             return
+
+        # Deduplicate identical flood/spam alerts inside a short window
+        now = time.monotonic()
+        if len(self._recent_alerts) > 64:
+            self._recent_alerts = {
+                k: v for k, v in self._recent_alerts.items() if (now - v) < 60.0
+            }
+        dedup_key = (alert_kind, msg.sender.strip().lower(), msg.text.strip().lower())
+        prev_at = self._recent_alerts.get(dedup_key)
+        if prev_at is not None and (now - prev_at) < FLOOD_DEDUP_SEC:
+            return
+        self._recent_alerts[dedup_key] = now
 
         ts = msg.timestamp or time.strftime("%H:%M:%S")
         self._append_history_entry(
@@ -2214,6 +2570,13 @@ def main() -> int:
     _setup_logging()
     mutex = win32event.CreateMutex(None, False, MUTEX_NAME)
     if win32api.GetLastError() == winerror.ERROR_ALREADY_EXISTS:
+        tray_hwnd = win32gui.FindWindow("McSkillNotifierTrayClass", "McSkillNotifierTray")
+        if tray_hwnd:
+            try:
+                win32gui.PostMessage(tray_hwnd, WM_TRAY_RESTORE, 0, 0)
+                return 0
+            except Exception:
+                pass
         hwnd = win32gui.FindWindow(None, "McSkill Chat Trigger")
         if hwnd:
             try:

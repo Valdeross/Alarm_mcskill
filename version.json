@@ -1,5 +1,5 @@
 {
-  "version": "1.0.4",
+  "version": "1.0.5",
   "download_url": "https://github.com/Valdeross/Alarm_mcskill/raw/main/release/McSkillChatTrigger_Release.zip",
-  "notes": "Исправлен детектор капса (4.1), отвязан от 4.2, улучшена ротация логов"
+  "notes": "Кэширование ника и восстановление после ротации, поддержка cp1251 и BunkerTech [$], автообновление пака триггеров (triggers_pack.json), исправление трея и HUD, сжатие сборки -54%"
 }

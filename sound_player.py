@@ -5,6 +5,7 @@ from __future__ import annotations
 import array
 import hashlib
 import math
+import os
 import struct
 import time
 import wave
@@ -83,15 +84,33 @@ def perceptual_gain(effective_pct: int) -> float:
     return (norm ** 1.85) * 0.34
 
 
+def _prune_sounds_cache(cache_dir: Path, max_files: int = 32) -> None:
+    try:
+        wavs = [p for p in cache_dir.glob("*.wav") if not p.name.endswith(".tmp.wav")]
+        if len(wavs) <= max_files:
+            return
+        wavs.sort(key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in wavs[max_files:]:
+            try:
+                old.unlink()
+            except OSError:
+                pass
+    except OSError:
+        pass
+
+
 def _synthesize_wav(target: Path, voices: List[VoicePrimitive], effective_pct: int) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
+    tmp_target = target.with_suffix(".tmp.wav")
     gain = perceptual_gain(effective_pct)
     if gain <= 0.0 or not voices:
-        with wave.open(str(target), "wb") as wf:
+        with wave.open(str(tmp_target), "wb") as wf:
             wf.setnchannels(1)
             wf.setsampwidth(2)
             wf.setframerate(SAMPLE_RATE)
             wf.writeframes(b"\x00\x00" * 64)
+        os.replace(tmp_target, target)
+        _prune_sounds_cache(target.parent)
         return
 
     total_dur = max(v.start_offset_s + v.duration_s for v in voices) + 0.02
@@ -150,11 +169,13 @@ def _synthesize_wav(target: Path, voices: List[VoicePrimitive], effective_pct: i
         ival = max(-32767, min(32767, int(round(scaled))))
         struct.pack_into("<h", frames, idx * 2, ival)
 
-    with wave.open(str(target), "wb") as wf:
+    with wave.open(str(tmp_target), "wb") as wf:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(SAMPLE_RATE)
         wf.writeframes(bytes(frames))
+    os.replace(tmp_target, target)
+    _prune_sounds_cache(target.parent)
 
 
 def ensure_preset_wav(preset: str, effective_pct: int) -> Path:
@@ -203,9 +224,12 @@ def _prepare_scaled_custom_wav(custom_path: Path, effective_pct: int) -> Path:
                 buf[i] = max(0, min(255, int(round(128 + centered))))
             scaled_bytes = bytes(buf)
 
-        with wave.open(str(out_path), "wb") as dst:
+        tmp_out = out_path.with_suffix(".tmp.wav")
+        with wave.open(str(tmp_out), "wb") as dst:
             dst.setparams(params)
             dst.writeframes(scaled_bytes)
+        os.replace(tmp_out, out_path)
+        _prune_sounds_cache(out_path.parent)
         return out_path
     except Exception:
         return custom_path
