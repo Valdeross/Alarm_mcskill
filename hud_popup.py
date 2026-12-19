@@ -13,6 +13,14 @@ import win32gui
 from PIL import Image, ImageDraw, ImageTk
 
 from config import NotifierConfig
+from ui.theme import (
+    CLR_BORDER as BORDER_CARD,
+    CLR_CARD as BG_CARD,
+    CLR_MUTED as TEXT_MUTED,
+    CLR_SEC as TEXT_BODY,
+    CLR_TEXT as TEXT_PRIMARY,
+    KIND_STYLE,
+)
 
 _user32 = ctypes.WinDLL("user32", use_last_error=True)
 
@@ -65,19 +73,6 @@ SWP_FRAMECHANGED = 0x0020
 
 CHROMA_KEY = "#010101"
 CHROMA_COLORREF = 0x00010101  # BGR for #010101
-
-# Graphite neutral palette (unslop)
-BG_CARD = "#141416"
-BORDER_CARD = "#27272A"
-TEXT_PRIMARY = "#EDEDED"
-TEXT_BODY = "#A1A1A6"
-TEXT_MUTED = "#71717A"
-
-KIND_STYLE = {
-    "PM": ("ЛС", "#E5A93C", "#261F13"),
-    "MOD": ("Модер-чат", "#60A5FA", "#162030"),
-    "TRIGGER": ("Триггер", "#4CC38A", "#14261E"),
-}
 
 CARD_W = 360
 CARD_H = 88

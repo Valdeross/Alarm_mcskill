@@ -1,0 +1,928 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>McSkillTrigger</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DotGothic16&family=Inter:wght@400;500&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Sidebar (248px fixed) -->
+    <aside class="sidebar" aria-label="Навигация">
+      <div class="brand-row">
+        <div class="brand-text">
+          <div class="brand-name">McSkillTrigger</div>
+          <div class="brand-sub">Чат-триггер и справочник</div>
+        </div>
+        <button type="button" class="hw-btn-icon" id="btn-theme-toggle" title="Сменить тему" aria-label="Сменить тему">
+          <span class="icon-slot" data-icon="sun"></span>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav hw-scroll">
+        <div class="nav-group" data-group="monitoring">
+          <button type="button" class="nav-group-toggle" aria-expanded="true">
+            <span>Мониторинг</span>
+            <span class="nav-group-chevron" data-icon="chevronDown"></span>
+          </button>
+          <div class="nav-group-items">
+            <button type="button" class="nav-item is-active" data-nav="journal">
+              <span class="icon-slot" data-icon="journal"></span>
+              <span class="nav-label">Обзор и лента</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="nav-group" data-group="reference">
+          <button type="button" class="nav-group-toggle" aria-expanded="true">
+            <span>Справочник</span>
+            <span class="nav-group-chevron" data-icon="chevronDown"></span>
+          </button>
+          <div class="nav-group-items">
+            <button type="button" class="nav-item" data-nav="rules">
+              <span class="icon-slot" data-icon="rules"></span>
+              <span class="nav-label">Правила проекта</span>
+              <span class="hw-keycap">Ctrl+K</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="nav-group" data-group="triggers">
+          <button type="button" class="nav-group-toggle" aria-expanded="true">
+            <span>Настройки триггеров</span>
+            <span class="nav-group-chevron" data-icon="chevronDown"></span>
+          </button>
+          <div class="nav-group-items">
+            <button type="button" class="nav-item" data-nav="channels">
+              <span class="icon-slot" data-icon="channels"></span>
+              <span class="nav-label">Каналы и слова</span>
+            </button>
+            <button type="button" class="nav-item" data-nav="detector">
+              <span class="icon-slot" data-icon="detector"></span>
+              <span class="nav-label">Авто-детектор</span>
+            </button>
+            <button type="button" class="nav-item" data-nav="sound">
+              <span class="icon-slot" data-icon="sound"></span>
+              <span class="nav-label">Звук</span>
+            </button>
+            <button type="button" class="nav-item" data-nav="hud">
+              <span class="icon-slot" data-icon="hud"></span>
+              <span class="nav-label">Мини-окно <span class="hw-code">HUD</span></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="nav-group" data-group="system">
+          <button type="button" class="nav-group-toggle" aria-expanded="true">
+            <span>Система</span>
+            <span class="nav-group-chevron" data-icon="chevronDown"></span>
+          </button>
+          <div class="nav-group-items">
+            <button type="button" class="nav-item" data-nav="system">
+              <span class="icon-slot" data-icon="system"></span>
+              <span class="nav-label">Пути и обновления</span>
+            </button>
+          </div>
+        </div>
+      </nav>
+
+      <div class="sidebar-bottom">
+        <div class="rt-card" aria-label="Статус процессов">
+          <div class="rt-row">
+            <span class="status-dot" id="rt-launcher-dot"></span>
+            <span class="rt-row-label" id="rt-launcher-label">Лаунчер: проверка</span>
+          </div>
+          <div class="rt-row">
+            <span class="status-dot" id="rt-java-dot"></span>
+            <span class="rt-row-label" id="rt-java-label">Клиент Java: ожидание</span>
+          </div>
+          <div class="rt-client-row">
+            <span class="rt-client-val" id="rt-client-nick">—</span>
+          </div>
+          <button type="button" class="hw-btn-secondary is-compact is-full" id="btn-launch-mcskill">
+            <span class="icon-slot" data-icon="play"></span>
+            <span>Запустить лаунчер</span>
+          </button>
+        </div>
+
+        <div class="sidebar-actions">
+          <button type="button" class="hw-btn-secondary is-compact" id="btn-tray-hide">
+            <span class="icon-slot" data-icon="tray"></span>
+            <span>В трей</span>
+          </button>
+          <button type="button" class="hw-btn-secondary is-compact is-danger" id="btn-quit">
+            <span class="icon-slot" data-icon="power"></span>
+            <span>Выход</span>
+          </button>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <main class="main-area">
+      <!-- 1. Journal / Overview -->
+      <section class="page page-locked is-active" id="page-journal" data-page="journal">
+        <header class="page-header">
+          <div class="page-title-wrap">
+            <h1 class="page-title">Обзор и лента</h1>
+            <p class="page-subtitle">Отслеживание чата и сработавших триггеров в реальном времени</p>
+          </div>
+          <div class="page-header-actions">
+            <button type="button" class="hw-btn-secondary" id="btn-pause">
+              <span class="icon-slot" data-icon="pause"></span>
+              <span>Пауза</span>
+            </button>
+            <button type="button" class="hw-btn-primary" id="btn-test-alert">
+              <span class="icon-slot" data-icon="bell"></span>
+              <span>Тест сигнала</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="stats-grid">
+          <div class="hw-card is-compact stat-card stat-card-hero">
+            <div class="stat-top">
+              <span class="card-meta-label">Событий за сессию</span>
+              <div class="dot-matrix-meter" id="journal-dot-meter" aria-hidden="true"></div>
+            </div>
+            <div class="stat-hero-value">
+              <span class="font-matrix stat-big-num" id="stat-total-count">0</span>
+            </div>
+            <div class="stat-delta" id="stat-total-delta">0 ЛС · 0 модер · 0 правил</div>
+          </div>
+
+          <div class="hw-card is-compact stat-card" id="stat-process-card">
+            <div class="stat-top">
+              <span class="card-meta-label">Процесс Java</span>
+              <span class="status-dot" id="stat-java-dot"></span>
+            </div>
+            <div class="stat-val" id="stat-java-val">Ожидание</div>
+            <div class="stat-delta" id="stat-java-sub"><span class="hw-code">PID</span> —</div>
+          </div>
+
+          <div class="hw-card is-compact stat-card" id="stat-client-card">
+            <div class="stat-top">
+              <span class="card-meta-label">Активный клиент</span>
+            </div>
+            <div class="stat-val" id="stat-client-val">—</div>
+            <div class="stat-delta" id="stat-client-sub">Ник: не определён</div>
+          </div>
+        </div>
+
+        <div class="hw-card feed-card">
+          <div class="feed-toolbar">
+            <div class="search-field">
+              <span class="search-icon" data-icon="search"></span>
+              <input type="text" class="hw-input is-compact" id="journal-search" placeholder="Поиск по ленте">
+            </div>
+            <div class="hw-seg" id="journal-filters" role="group" aria-label="Фильтр событий">
+              <button type="button" class="hw-seg-btn is-active" data-filter="all">Все</button>
+              <button type="button" class="hw-seg-btn" data-filter="PM">ЛС</button>
+              <button type="button" class="hw-seg-btn" data-filter="MOD">Модер</button>
+              <button type="button" class="hw-seg-btn" data-filter="RULE">Правила</button>
+              <button type="button" class="hw-seg-btn" data-filter="TRIGGER">Триггеры</button>
+            </div>
+            <button type="button" class="hw-btn-secondary is-compact" id="btn-clear-history">
+              <span class="icon-slot" data-icon="trash"></span>
+              <span>Очистить</span>
+            </button>
+          </div>
+
+          <div class="feed-list hw-scroll" id="journal-list">
+            <div class="feed-empty">Событий пока нет</div>
+          </div>
+
+          <div class="action-bar" id="journal-action-bar">
+            <div class="action-bar-meta" id="journal-selected-meta">Выберите запись для действий</div>
+            <div class="action-bar-btns">
+              <button type="button" class="hw-btn-secondary is-compact" id="btn-j-copy-nick" disabled>Копировать ник</button>
+              <button type="button" class="hw-btn-secondary is-compact" id="btn-j-open-rule" disabled>Открыть правило</button>
+              <button type="button" class="hw-btn-secondary is-compact" id="btn-j-copy-line" disabled>Копировать строку</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 2. Rules Reference -->
+      <section class="page page-locked" id="page-rules" data-page="rules">
+        <header class="page-header">
+          <div class="page-title-wrap">
+            <h1 class="page-title">Правила проекта</h1>
+            <p class="page-subtitle" id="rules-version-meta">Локальная база правил</p>
+          </div>
+          <div class="page-header-actions">
+            <button type="button" class="hw-btn-secondary" id="btn-rules-sync">
+              <span class="icon-slot" data-icon="refresh"></span>
+              <span>Обновить базу</span>
+            </button>
+            <button type="button" class="hw-btn-primary" id="btn-rule-add-custom">
+              <span class="icon-slot" data-icon="plus"></span>
+              <span>Своё правило</span>
+            </button>
+          </div>
+        </header>
+
+        <div class="rules-controls">
+          <div class="search-field has-trailing">
+            <span class="search-icon" data-icon="search"></span>
+            <input type="text" class="hw-input" id="rules-search" placeholder="Код, слово или описание нарушения">
+            <span class="search-trailing">
+              <button type="button" class="search-clear-btn hidden" id="btn-rules-clear" title="Очистить" aria-label="Очистить поиск">
+                <span class="icon-slot" data-icon="x"></span>
+              </button>
+              <span class="hw-keycap">Ctrl+K</span>
+            </span>
+          </div>
+
+          <div class="chip-row" id="rules-section-chips" role="group" aria-label="Разделы правил">
+            <button type="button" class="hw-chip is-active" data-group="all">Все</button>
+            <button type="button" class="hw-chip" data-group="favorites">Избранное</button>
+            <button type="button" class="hw-chip" data-group="policy">Политика</button>
+            <button type="button" class="hw-chip" data-group="general">1–11 Общие</button>
+            <button type="button" class="hw-chip" data-group="privileges">12–16 Прив.</button>
+            <button type="button" class="hw-chip" data-group="staff">17–22 Модер.</button>
+            <button type="button" class="hw-chip" data-group="server_extra">Серверные</button>
+          </div>
+
+          <div class="chip-row" id="rules-tag-chips" role="group" aria-label="Быстрые теги">
+            <button type="button" class="hw-chip is-tag" data-tag="чат">Чат</button>
+            <button type="button" class="hw-chip is-tag" data-tag="мат и оск">Мат/Оск</button>
+            <button type="button" class="hw-chip is-tag" data-tag="__flood_caps__">Флуд/Капс</button>
+            <button type="button" class="hw-chip is-tag" data-tag="варп">Варпы</button>
+            <button type="button" class="hw-chip is-tag" data-tag="экономика">Экономика</button>
+            <button type="button" class="hw-chip is-tag" data-tag="гриферство">Гриф</button>
+            <button type="button" class="hw-chip is-tag" data-tag="баги и читы">Баги/Дюп</button>
+            <button type="button" class="hw-chip is-tag" data-tag="реклама">Реклама</button>
+          </div>
+        </div>
+
+        <div class="rules-split">
+          <div class="rules-list-pane">
+            <div class="rules-list-head">
+              <span id="rules-count-meta" class="tabular-nums">0 правил</span>
+            </div>
+            <div class="rules-list hw-scroll" id="rules-list"></div>
+            <button type="button" class="hw-btn-secondary is-compact is-full hidden" id="btn-rules-more">Показать ещё</button>
+          </div>
+
+          <div class="hw-card rule-detail-pane">
+            <div class="rule-detail-empty" id="rule-detail-empty">Выберите правило из списка слева</div>
+
+            <div class="rule-detail-content hidden" id="rule-detail-content">
+              <div class="rule-d-header">
+                <div class="rule-d-heading">
+                  <div class="rule-d-title-row">
+                    <span class="rule-code-badge" id="rule-d-code">4.2</span>
+                    <h2 class="rule-d-title" id="rule-d-title"></h2>
+                  </div>
+                  <div class="rule-d-meta" id="rule-d-meta"></div>
+                </div>
+                <div class="rule-d-actions">
+                  <button type="button" class="hw-btn-icon" id="btn-rule-pin" title="Закрепить" aria-label="Закрепить правило">
+                    <span class="icon-slot" data-icon="pin"></span>
+                  </button>
+                  <button type="button" class="hw-btn-icon hidden" id="btn-rule-edit" title="Изменить" aria-label="Изменить правило">
+                    <span class="icon-slot" data-icon="edit"></span>
+                  </button>
+                  <button type="button" class="hw-btn-icon hidden" id="btn-rule-delete" title="Удалить" aria-label="Удалить правило">
+                    <span class="icon-slot" data-icon="trash"></span>
+                  </button>
+                </div>
+              </div>
+
+              <div class="detector-strip hidden" id="rule-detector-strip">
+                <span class="status-dot is-ok"></span>
+                <span>Авто-детектор активен для этого пункта</span>
+              </div>
+
+              <div class="rule-d-scroll hw-scroll" id="rule-d-scroll">
+                <div class="rule-text-body selectable" id="rule-d-text"></div>
+                <div class="rule-subblock hidden" id="rule-policy-block"></div>
+                <div class="rule-subblock hidden" id="rule-d-sanction"></div>
+                <div class="rule-subblock hidden" id="rule-d-examples"></div>
+                <div class="rule-subblock hidden" id="rule-d-legacy"></div>
+              </div>
+
+              <div class="rule-copy-bar">
+                <div class="rule-copy-inputs">
+                  <input type="text" class="hw-input is-compact" id="rule-copy-nick" placeholder="Ник игрока">
+                  <select class="hw-select is-compact tabular-nums" id="rule-copy-duration" aria-label="Срок наказания">
+                    <option value="30m">30m</option>
+                    <option value="1h" selected>1h</option>
+                    <option value="2h">2h</option>
+                    <option value="6h">6h</option>
+                    <option value="1d">1d</option>
+                    <option value="7d">7d</option>
+                  </select>
+                </div>
+                <div class="rule-copy-btns">
+                  <button type="button" class="hw-btn-secondary is-compact" id="btn-copy-code">Код</button>
+                  <button type="button" class="hw-btn-secondary is-compact" id="btn-copy-quote">Цитата</button>
+                  <button type="button" class="hw-btn-primary is-compact is-rect" id="btn-copy-cmd">Команда</button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 3. Channels & Trigger Words -->
+      <section class="page hw-scroll" id="page-channels" data-page="channels">
+        <header class="page-header">
+          <div class="page-title-wrap">
+            <h1 class="page-title">Каналы и слова</h1>
+            <p class="page-subtitle">Фильтры каналов чата и пользовательские триггеры</p>
+          </div>
+        </header>
+
+        <div class="hw-card">
+          <div class="card-header">
+            <h2 class="card-title">Отслеживаемые каналы</h2>
+          </div>
+
+          <div class="setting-list">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Личные сообщения <span class="hw-code">PM</span></div>
+                <div class="setting-desc">Входящие и исходящие сообщения приватного канала</div>
+              </div>
+              <div class="setting-controls">
+                <div class="hw-seg" id="seg-pm" role="group" aria-label="Режим PM">
+                  <button type="button" class="hw-seg-btn is-active" data-value="incoming">Входящие</button>
+                  <button type="button" class="hw-seg-btn" data-value="all">Все</button>
+                </div>
+                <label class="hw-toggle" aria-label="Отслеживать PM">
+                  <input type="checkbox" class="hw-toggle-input" id="tog-pm" checked>
+                  <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Чат модерации <span class="hw-code">MOD</span></div>
+                <div class="setting-desc">Служебный канал персонала сервера</div>
+              </div>
+              <div class="setting-controls">
+                <div class="hw-seg" id="seg-mod" role="group" aria-label="Режим MOD">
+                  <button type="button" class="hw-seg-btn is-active" data-value="all">Все</button>
+                  <button type="button" class="hw-seg-btn" data-value="keywords">По словам</button>
+                </div>
+                <label class="hw-toggle" aria-label="Отслеживать MOD">
+                  <input type="checkbox" class="hw-toggle-input" id="tog-mod" checked>
+                  <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Глобальный и локальный чат</div>
+                <div class="setting-desc">Проверка общих сообщений на триггер-слова и правила</div>
+              </div>
+              <div class="setting-controls">
+                <label class="hw-toggle" aria-label="Отслеживать общий чат">
+                  <input type="checkbox" class="hw-toggle-input" id="tog-global" checked>
+                  <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+                </label>
+              </div>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Игнорировать свои сообщения</div>
+                <div class="setting-desc">Не срабатывать на строки от указанного ника</div>
+              </div>
+              <div class="setting-controls inline-nick-row">
+                <input type="text" class="hw-input is-compact" id="inp-nick" placeholder="Ник (авто из сессии)">
+                <label class="hw-toggle" aria-label="Игнорировать свои сообщения">
+                  <input type="checkbox" class="hw-toggle-input" id="tog-ignore-own" checked>
+                  <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+                </label>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="hw-card">
+          <div class="card-header">
+            <h2 class="card-title">Триггер-слова и фразы</h2>
+            <label class="hw-check">
+              <input type="checkbox" id="chk-regex">
+              <span>Использовать <span class="mono">regex</span></span>
+            </label>
+          </div>
+
+          <div class="trigger-add-row">
+            <input type="text" class="hw-input" id="inp-add-trig" placeholder="Слово, ник или шаблон">
+            <button type="button" class="hw-btn-primary is-rect" id="btn-add-trig">
+              <span class="icon-slot" data-icon="plus"></span>
+              <span>Добавить</span>
+            </button>
+          </div>
+
+          <div class="chip-row" id="trigger-chips"></div>
+        </div>
+      </section>
+
+      <!-- 4. Auto-Detector -->
+      <section class="page hw-scroll" id="page-detector" data-page="detector">
+        <header class="page-header">
+          <div class="page-title-wrap">
+            <h1 class="page-title">Авто-детектор</h1>
+            <p class="page-subtitle">Автоматическое распознавание нарушений правил и рекламы варпов</p>
+          </div>
+        </header>
+
+        <div class="hw-card">
+          <div class="card-header">
+            <h2 class="card-title">Авто-детектор нарушений</h2>
+          </div>
+
+          <div class="setting-list">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Лексика, ссылки и запрещённые темы (4.2)</div>
+                <div class="setting-desc">Мат, оскорбления, реклама, угрозы, политика и упоминание RMT</div>
+              </div>
+              <label class="hw-toggle" aria-label="Правило 4.2">
+                <input type="checkbox" class="hw-toggle-input" id="tog-rules-42" checked>
+                <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Капс в сообщениях (4.1)</div>
+                <div class="setting-desc">Определение избыточного количества заглавных букв</div>
+              </div>
+              <label class="hw-toggle" aria-label="Правило 4.1">
+                <input type="checkbox" class="hw-toggle-input" id="tog-caps-41" checked>
+                <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Повтор рекламы варпов (4.4)</div>
+                <div class="setting-desc">Контроль минимального интервала между объявлениями одного варпа</div>
+              </div>
+              <label class="hw-toggle" aria-label="Правило 4.4">
+                <input type="checkbox" class="hw-toggle-input" id="tog-warp-44" checked>
+                <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="slider-row">
+              <span class="setting-label">Интервал КД (мин)</span>
+              <input type="range" class="hw-slider" id="sld-warp-cd" min="1" max="30" step="1" value="5">
+              <span class="slider-val" id="lbl-warp-cd">5 мин</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="hw-card">
+          <div class="card-header">
+            <h2 class="card-title">Пак триггеров</h2>
+            <label class="hw-toggle" aria-label="Автообновление пака">
+              <input type="checkbox" class="hw-toggle-input" id="tog-auto-pack" checked>
+              <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+            </label>
+          </div>
+
+          <div class="pack-status-bar">
+            <div class="setting-info">
+              <div class="setting-label" id="lbl-pack-status">Пак не загружен</div>
+              <div class="setting-desc mono tabular-nums" id="lbl-pack-groups">Группы: —</div>
+            </div>
+            <button type="button" class="hw-btn-secondary is-compact" id="btn-pack-sync">
+              <span class="icon-slot" data-icon="refresh"></span>
+              <span>Синхронизировать</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="hw-card">
+          <div class="card-header is-tight">
+            <h2 class="card-title">Активные КД рекламы варпов (4.4)</h2>
+            <div class="setting-controls">
+              <span class="hw-keycap tabular-nums" id="badge-cd-count">0</span>
+              <button type="button" class="hw-btn-secondary is-compact" id="btn-cd-refresh">
+                <span class="icon-slot" data-icon="refresh"></span>
+                <span>Обновить</span>
+              </button>
+            </div>
+          </div>
+          <div class="warp-cd-list" id="warp-cd-list">
+            <div class="feed-empty">Активных интервалов нет</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- 5. Sound -->
+      <section class="page hw-scroll" id="page-sound" data-page="sound">
+        <header class="page-header">
+          <div class="page-title-wrap">
+            <h1 class="page-title">Звук</h1>
+            <p class="page-subtitle">Акустические сигналы и громкость по каждому каналу</p>
+          </div>
+        </header>
+
+        <div class="hw-card">
+          <div class="card-header">
+            <h2 class="card-title">Общая громкость</h2>
+            <label class="hw-toggle" aria-label="Включить звук">
+              <input type="checkbox" class="hw-toggle-input" id="tog-sound-enabled" checked>
+              <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+            </label>
+          </div>
+
+          <div class="sound-master-row">
+            <div class="slider-row">
+              <span class="setting-label">Мастер-уровень</span>
+              <input type="range" class="hw-slider" id="sld-master-vol" min="0" max="100" step="1" value="65">
+              <span class="slider-val" id="lbl-master-vol">65%</span>
+            </div>
+            <div class="dot-matrix-meter" id="sound-dot-meter" aria-hidden="true"></div>
+          </div>
+
+          <div class="slider-row">
+            <span class="setting-label">Антиспам-пауза</span>
+            <input type="range" class="hw-slider" id="sld-cooldown" min="0" max="30" step="1" value="2">
+            <span class="slider-val" id="lbl-cooldown">2 с</span>
+          </div>
+        </div>
+
+        <div class="hw-card">
+          <div class="card-header">
+            <h2 class="card-title">Сигналы по каналам</h2>
+          </div>
+
+          <div class="sound-channel-row">
+            <div class="sound-ch-label">
+              <span class="sound-ch-name"><span class="hw-code">PM</span></span>
+              <span class="card-meta-label">Личные</span>
+            </div>
+            <select class="hw-select is-compact" id="sel-snd-pm" aria-label="Звук PM">
+              <option value="marimba_warm">Тёплая маримба</option>
+              <option value="wood_tap">Тихий стук по дереву</option>
+              <option value="water_drop">Капля воды</option>
+              <option value="velvet_chord">Бархатный аккорд</option>
+              <option value="glass_dew">Стеклянная роса</option>
+              <option value="breath_pulse">Ночной импульс</option>
+              <option value="custom">Свой .wav файл</option>
+              <option value="none">Без звука</option>
+            </select>
+            <input type="range" class="hw-slider" id="sld-vol-pm" min="0" max="100" step="1" value="80" aria-label="Громкость PM">
+            <span class="slider-val" id="lbl-vol-pm">80%</span>
+            <button type="button" class="hw-btn-secondary is-compact" id="btn-test-pm">Тест</button>
+          </div>
+
+          <div class="sound-channel-row">
+            <div class="sound-ch-label">
+              <span class="sound-ch-name"><span class="hw-code">MOD</span></span>
+              <span class="card-meta-label">Модерация</span>
+            </div>
+            <select class="hw-select is-compact" id="sel-snd-mod" aria-label="Звук MOD">
+              <option value="marimba_warm">Тёплая маримба</option>
+              <option value="wood_tap">Тихий стук по дереву</option>
+              <option value="water_drop">Капля воды</option>
+              <option value="velvet_chord">Бархатный аккорд</option>
+              <option value="glass_dew">Стеклянная роса</option>
+              <option value="breath_pulse">Ночной импульс</option>
+              <option value="custom">Свой .wav файл</option>
+              <option value="none">Без звука</option>
+            </select>
+            <input type="range" class="hw-slider" id="sld-vol-mod" min="0" max="100" step="1" value="65" aria-label="Громкость MOD">
+            <span class="slider-val" id="lbl-vol-mod">65%</span>
+            <button type="button" class="hw-btn-secondary is-compact" id="btn-test-mod">Тест</button>
+          </div>
+
+          <div class="sound-channel-row">
+            <div class="sound-ch-label">
+              <span class="sound-ch-name"><span class="hw-code">TRIG</span></span>
+              <span class="card-meta-label">Правила</span>
+            </div>
+            <select class="hw-select is-compact" id="sel-snd-trigger" aria-label="Звук триггеров">
+              <option value="marimba_warm">Тёплая маримба</option>
+              <option value="wood_tap">Тихий стук по дереву</option>
+              <option value="water_drop">Капля воды</option>
+              <option value="velvet_chord">Бархатный аккорд</option>
+              <option value="glass_dew">Стеклянная роса</option>
+              <option value="breath_pulse">Ночной импульс</option>
+              <option value="custom">Свой .wav файл</option>
+              <option value="none">Без звука</option>
+            </select>
+            <input type="range" class="hw-slider" id="sld-vol-trigger" min="0" max="100" step="1" value="75" aria-label="Громкость триггеров">
+            <span class="slider-val" id="lbl-vol-trigger">75%</span>
+            <button type="button" class="hw-btn-secondary is-compact" id="btn-test-trigger">Тест</button>
+          </div>
+        </div>
+
+        <div class="hw-card">
+          <div class="card-header">
+            <h2 class="card-title">Пользовательский файл <span class="hw-code">WAV</span></h2>
+          </div>
+          <div class="path-row">
+            <input type="text" class="hw-input" id="inp-wav" placeholder="Путь к файлу .wav" readonly>
+            <button type="button" class="hw-btn-secondary" id="btn-pick-wav">Выбрать</button>
+            <button type="button" class="hw-btn-secondary" id="btn-clear-wav">Сброс</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 6. HUD Overlay -->
+      <section class="page hw-scroll" id="page-hud" data-page="hud">
+        <header class="page-header">
+          <div class="page-title-wrap">
+            <h1 class="page-title">Мини-окно <span class="hw-code">HUD</span></h1>
+            <p class="page-subtitle">Позиция, прозрачность и масштаб уведомлений поверх игры</p>
+          </div>
+        </header>
+
+        <div class="hud-grid">
+          <div class="hw-card">
+            <div class="card-header">
+              <h2 class="card-title">Мини-окно поверх игры</h2>
+              <label class="hw-toggle" aria-label="Включить мини-окно HUD">
+                <input type="checkbox" class="hw-toggle-input" id="tog-hud-enabled" checked>
+                <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <span class="setting-label">Угол экрана</span>
+              <select class="hw-select is-compact" id="sel-hud-corner" aria-label="Угол экрана">
+                <option value="bottom-right">Правый нижний</option>
+                <option value="top-right">Правый верхний</option>
+                <option value="bottom-left">Левый нижний</option>
+                <option value="top-left">Левый верхний</option>
+              </select>
+            </div>
+
+            <div class="slider-row">
+              <span class="setting-label">Длительность</span>
+              <input type="range" class="hw-slider" id="sld-hud-dur" min="2" max="20" step="1" value="6">
+              <span class="slider-val" id="lbl-hud-dur">6 с</span>
+            </div>
+
+            <div class="slider-row">
+              <span class="setting-label">Непрозрачность</span>
+              <input type="range" class="hw-slider" id="sld-hud-opacity" min="30" max="100" step="5" value="90">
+              <span class="slider-val" id="lbl-hud-opacity">90%</span>
+            </div>
+
+            <div class="slider-row">
+              <span class="setting-label">Масштаб окна</span>
+              <input type="range" class="hw-slider" id="sld-hud-scale" min="70" max="150" step="5" value="100">
+              <span class="slider-val" id="lbl-hud-scale">100%</span>
+            </div>
+
+            <div class="slider-row">
+              <span class="setting-label">Размер шрифта</span>
+              <input type="range" class="hw-slider" id="sld-hud-font" min="70" max="150" step="5" value="100">
+              <span class="slider-val" id="lbl-hud-font">100%</span>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Сквозные клики</div>
+                <div class="setting-desc">Пропускать нажатия мыши сквозь уведомление</div>
+              </div>
+              <label class="hw-toggle" aria-label="Сквозные клики">
+                <input type="checkbox" class="hw-toggle-input" id="tog-hud-click" checked>
+                <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+              </label>
+            </div>
+          </div>
+
+          <div class="hw-card hud-preview-card">
+            <div class="card-header is-tight">
+              <h2 class="card-title">Предпросмотр на экране</h2>
+            </div>
+
+            <div class="hud-preview-stage dot-grid-backdrop" id="hud-preview-stage">
+              <div class="hud-monitor-box" id="hud-monitor-box" title="Нажмите на угол для смены позиции">
+                <button type="button" class="hud-corner-dot" data-corner="top-left" aria-label="Левый верхний">TL</button>
+                <button type="button" class="hud-corner-dot" data-corner="top-right" aria-label="Правый верхний">TR</button>
+                <button type="button" class="hud-corner-dot" data-corner="bottom-left" aria-label="Левый нижний">BL</button>
+                <button type="button" class="hud-corner-dot is-active" data-corner="bottom-right" aria-label="Правый нижний">BR</button>
+
+                <div class="hud-preview-toast" id="hud-preview-toast" data-pos="bottom-right">
+                  <div class="hud-toast-title">
+                    <span class="status-dot is-red"></span>
+                    <span>п. 4.2 · Чат</span>
+                  </div>
+                  <div class="hud-toast-body">Тестовое уведомление о нарушении</div>
+                </div>
+              </div>
+            </div>
+
+            <button type="button" class="hw-btn-primary is-rect" id="btn-hud-test">
+              <span class="icon-slot" data-icon="bell"></span>
+              <span>Показать тест <span class="hw-code">HUD</span></span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <!-- 7. System & Updates -->
+      <section class="page hw-scroll" id="page-system" data-page="system">
+        <header class="page-header">
+          <div class="page-title-wrap">
+            <h1 class="page-title">Пути и обновления</h1>
+            <p class="page-subtitle">Файлы игры, поведение окна и синхронизация версий</p>
+          </div>
+        </header>
+
+        <div class="hw-card">
+          <div class="card-header">
+            <h2 class="card-title">Система и файлы</h2>
+          </div>
+
+          <div class="setting-list">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Только при запущенном Java-клиенте</div>
+                <div class="setting-desc">Ставить чтение логов на паузу без активной игры</div>
+              </div>
+              <label class="hw-toggle" aria-label="Только при запущенной Java">
+                <input type="checkbox" class="hw-toggle-input" id="tog-only-java" checked>
+                <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Сворачивать в трей при закрытии</div>
+                <div class="setting-desc">Оставлять фоновый мониторинг активным</div>
+              </div>
+              <label class="hw-toggle" aria-label="Сворачивать в трей">
+                <input type="checkbox" class="hw-toggle-input" id="tog-min-tray" checked>
+                <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+              </label>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Тема интерфейса</div>
+                <div class="setting-desc">Тёмная OLED или светлая матовая палитра</div>
+              </div>
+              <div class="hw-seg" id="seg-theme" role="group" aria-label="Тема интерфейса">
+                <button type="button" class="hw-seg-btn is-active" data-value="dark">Тёмная</button>
+                <button type="button" class="hw-seg-btn" data-value="light">Светлая</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="system-paths-stack">
+            <div class="field-group">
+              <label class="field-label" for="inp-path-launcher">Лаунчер McSkill.exe</label>
+              <div class="path-row">
+                <input type="text" class="hw-input" id="inp-path-launcher" placeholder="Путь к McSkill.exe">
+                <button type="button" class="hw-btn-secondary" id="btn-pick-launcher">Выбрать</button>
+                <button type="button" class="hw-btn-secondary" id="btn-auto-launcher">Авто</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="inp-path-clients">Папка клиентов</label>
+              <div class="path-row">
+                <input type="text" class="hw-input" id="inp-path-clients" placeholder="Путь к папке clients">
+                <button type="button" class="hw-btn-secondary" id="btn-pick-clients">Выбрать</button>
+                <button type="button" class="hw-btn-secondary" id="btn-auto-clients">Авто</button>
+              </div>
+            </div>
+
+            <div class="field-group">
+              <label class="field-label" for="inp-path-log">Файл лога чата</label>
+              <div class="path-row">
+                <input type="text" class="hw-input" id="inp-path-log" placeholder="latest.log">
+                <button type="button" class="hw-btn-secondary" id="btn-pick-log">Выбрать</button>
+                <button type="button" class="hw-btn-secondary" id="btn-auto-log">Авто</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="quick-actions-row">
+            <button type="button" class="hw-btn-secondary is-compact" id="btn-open-data">
+              <span class="icon-slot" data-icon="folder"></span>
+              <span>Папка данных</span>
+            </button>
+            <button type="button" class="hw-btn-secondary is-compact" id="btn-open-log">
+              <span class="icon-slot" data-icon="fileText"></span>
+              <span>Открыть журнал</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="hw-card">
+          <div class="card-header">
+            <h2 class="card-title">Обновления</h2>
+          </div>
+
+          <div class="setting-list">
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">Приложение McSkillTrigger</div>
+                <div class="setting-desc tabular-nums" id="lbl-update-status">Проверка не выполнялась</div>
+              </div>
+              <button type="button" class="hw-btn-primary is-compact is-rect" id="btn-update-app">
+                <span class="icon-slot" data-icon="download"></span>
+                <span>Проверить</span>
+              </button>
+            </div>
+
+            <div class="setting-row">
+              <div class="setting-info">
+                <div class="setting-label">База правил проекта</div>
+                <div class="setting-desc tabular-nums" id="lbl-rules-db-status">Локальная копия</div>
+              </div>
+              <div class="setting-controls">
+                <label class="hw-toggle" aria-label="Автообновление базы правил">
+                  <input type="checkbox" class="hw-toggle-input" id="tog-auto-rules-db" checked>
+                  <span class="hw-toggle-track"><span class="hw-toggle-thumb"></span></span>
+                </label>
+                <button type="button" class="hw-btn-secondary is-compact" id="btn-update-rules">
+                  <span class="icon-slot" data-icon="refresh"></span>
+                  <span>Обновить</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Custom Rule Modal (ONLY place using backdrop-filter blur) -->
+  <div class="hw-overlay hidden" id="modal-custom-rule" role="dialog" aria-modal="true" aria-labelledby="modal-rule-title">
+    <div class="hw-modal">
+      <div class="hw-modal-header">
+        <h2 class="hw-modal-title" id="modal-rule-title">Своё правило</h2>
+        <button type="button" class="hw-btn-icon" id="btn-modal-close" aria-label="Закрыть">
+          <span class="icon-slot" data-icon="x"></span>
+        </button>
+      </div>
+
+      <form id="form-custom-rule" novalidate>
+        <div class="hw-modal-body hw-scroll">
+          <input type="hidden" id="cr-id">
+
+          <div class="form-grid-3">
+            <div class="field-group">
+              <label class="field-label" for="cr-code">Код</label>
+              <input type="text" class="hw-input is-compact mono" id="cr-code" placeholder="4.2.1">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="cr-section">Раздел</label>
+              <input type="text" class="hw-input is-compact" id="cr-section" placeholder="Игровой чат">
+            </div>
+            <div class="field-group">
+              <label class="field-label" for="cr-server">Сервер</label>
+              <input type="text" class="hw-input is-compact" id="cr-server" placeholder="Все серверы">
+            </div>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="cr-title">Название</label>
+            <input type="text" class="hw-input is-compact" id="cr-title" placeholder="Краткая формулировка">
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="cr-text">Текст правила</label>
+            <textarea class="hw-textarea" id="cr-text" rows="4" placeholder="Полный текст пункта"></textarea>
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="cr-keywords">Ключевые слова (через запятую)</label>
+            <input type="text" class="hw-input is-compact" id="cr-keywords" placeholder="мат, оск, спам">
+          </div>
+
+          <div class="field-group">
+            <label class="field-label" for="cr-sanction">Наказание</label>
+            <input type="text" class="hw-input is-compact" id="cr-sanction" placeholder="Мут от 1 часа">
+          </div>
+
+          <div class="form-error" id="cr-error" role="alert"></div>
+        </div>
+
+        <div class="hw-modal-footer">
+          <button type="button" class="hw-btn-secondary" id="btn-modal-cancel">Отмена</button>
+          <button type="submit" class="hw-btn-primary is-rect" id="btn-modal-save">Сохранить</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Non-intrusive toast feedback banner -->
+  <div class="toast-banner hidden" id="toast-banner" role="status" aria-live="polite"></div>
+
+  <script src="icons.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

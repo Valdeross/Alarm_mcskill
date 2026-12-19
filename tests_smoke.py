@@ -644,93 +644,455 @@ def test_tailer_and_hud() -> None:
     print("test_tailer_and_hud: OK")
 
 
-def test_redesigned_ui() -> None:
-    import main
+def test_rules_catalog_and_search() -> None:
+    from rules_catalog import RulesCatalog, resolve_rule_codes_for_trigger
+    from rules_search import RulesSearchEngine
 
-    main.APP_DIR = _ISOLATED_APP_DIR
-    main.LOG_PATH = _ISOLATED_APP_DIR / "notifier.log"
-    main.load_config = lambda p=config.CONFIG_PATH: load_config(p)
-    main.save_config = lambda cfg, p=config.CONFIG_PATH: save_config(cfg, p)
-    orig_tray_start = main.Win32TrayController.start
-    orig_tray_stop = main.Win32TrayController.stop
-    orig_pack_sync = main.McSkillNotifierApp._start_pack_sync
-    main.Win32TrayController.start = lambda self: False  # type: ignore[assignment]
-    main.Win32TrayController.stop = lambda self: None  # type: ignore[assignment]
-    main.McSkillNotifierApp._start_pack_sync = lambda self, silent=False, force=False: None  # type: ignore[assignment]
+    bundled_db = APP_DIR / "rules_db.json"
+    assert bundled_db.is_file(), f"Missing bundled rules_db.json at {bundled_db}"
 
-    try:
-        app = main.McSkillNotifierApp()
-    finally:
-        main.Win32TrayController.start = orig_tray_start  # type: ignore[assignment]
-        main.Win32TrayController.stop = orig_tray_stop  # type: ignore[assignment]
-        main.McSkillNotifierApp._start_pack_sync = orig_pack_sync  # type: ignore[assignment]
-    app.root.update()
-    for page in ("journal", "channels", "sound", "window"):
-        app._select_page(page)
-        app.root.update()
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp_dir = Path(tmp)
+        catalog = RulesCatalog(app_dir=tmp_dir, bundled_path=bundled_db)
+        assert catalog.get_rule("policy") is not None, "Missing policy rule"
+        general_rules = [r for r in catalog.rules if r.group == "general"]
+        assert len(general_rules) >= 50, f"Expected >=50 general rules, got {len(general_rules)}"
+        assert len(catalog.sections) >= 10, f"Expected >=10 sections, got {len(catalog.sections)}"
 
-    # Test chip add/remove without mutating real config permanently
-    orig_trigs = list(app.cfg.triggers)
-    app.entry_add_trig.insert(0, "тестслово")
-    app._on_add_trigger()
-    assert "тестслово" in app.cfg.triggers
-    app._remove_trigger_chip("тестслово")
-    assert "тестслово" not in app.cfg.triggers
-    app.cfg.triggers = orig_trigs
+        engine = RulesSearchEngine(catalog)
 
-    app.trigger_test_alert()
-    app.root.update()
-    assert len(app.hud.cards) == 1
+        def _assert_spans_valid(hits) -> None:
+            for h in hits:
+                tlen = len(h.rule.title or "")
+                xlen = len(h.rule.text or "")
+                prev_end = 0
+                for s, e in h.title_spans:
+                    assert 0 <= s < e <= tlen, f"Bad title span {(s, e)} for len={tlen} ({h.rule.id})"
+                    assert s >= prev_end, f"Overlapping title span {(s, e)} prev_end={prev_end} ({h.rule.id})"
+                    prev_end = e
+                prev_end = 0
+                for s, e in h.text_spans:
+                    assert 0 <= s < e <= xlen, f"Bad text span {(s, e)} for len={xlen} ({h.rule.id})"
+                    assert s >= prev_end, f"Overlapping text span {(s, e)} prev_end={prev_end} ({h.rule.id})"
+                    prev_end = e
 
-    # Automated geometry, overlap & tray hide/restore audit
-    import customtkinter as ctk
+        # Exact & normalized codes
+        for q in ("4.2", "4,2", "п.п. 4.2"):
+            hits = engine.search(q)
+            assert hits and hits[0].rule.code == "4.2", f"Query '{q}' top hit: {hits[:2]}"
+            _assert_spans_valid(hits[:10])
 
-    def _audit_tree(widget: tk.Misc, page_name: str, size_label: str) -> None:
-        pw = widget.winfo_width()
-        ph = widget.winfo_height()
-        children = [c for c in widget.winfo_children() if c.winfo_ismapped() and type(c).__name__ != "CTkCanvas"]
-        for ch in children:
-            x, y, w, h = ch.winfo_x(), ch.winfo_y(), ch.winfo_width(), ch.winfo_height()
-            assert x >= -1 and y >= -1, f"[{page_name} {size_label}] negative pos {ch}: {x},{y}"
-            assert x + w <= pw + 2, f"[{page_name} {size_label}] horiz overflow {type(ch).__name__}: {x}+{w}>{pw}"
-            assert y + h <= ph + 2, f"[{page_name} {size_label}] vert overflow {type(ch).__name__}: {y}+{h}>{ph}"
-            if isinstance(ch, ctk.CTkButton):
-                txt = ch.cget("text")
-                if txt and txt != "×":
-                    assert w >= len(txt) * 6 + 10, f"[{page_name} {size_label}] narrow button '{txt}': w={w}"
-            if isinstance(ch, ctk.CTkFrame):
-                _audit_tree(ch, page_name, size_label)
+        # Legacy code mapping: 3.2 -> 4.2 with legacy_matched
+        legacy_hits = engine.search("3.2")
+        assert any(h.rule.code == "4.2" and h.legacy_matched == "3.2" for h in legacy_hits), (
+            f"Expected 4.2 with legacy_matched='3.2', got {[(h.rule.code, h.legacy_matched) for h in legacy_hits[:5]]}"
+        )
+        _assert_spans_valid(legacy_hits[:10])
 
-        for i in range(len(children)):
-            for j in range(i + 1, len(children)):
-                a, b = children[i], children[j]
-                ax1, ay1, ax2, ay2 = a.winfo_x(), a.winfo_y(), a.winfo_x() + a.winfo_width(), a.winfo_y() + a.winfo_height()
-                bx1, by1, bx2, by2 = b.winfo_x(), b.winfo_y(), b.winfo_x() + b.winfo_width(), b.winfo_y() + b.winfo_height()
-                if ax1 < bx2 - 1 and ax2 > bx1 + 1 and ay1 < by2 - 1 and ay2 > by1 + 1:
-                    raise AssertionError(
-                        f"[{page_name} {size_label}] overlap {type(a).__name__} vs {type(b).__name__}"
-                    )
+        # Russian slang / stemming
+        slang_expectations = {
+            "мат": "4.2",
+            "грифер": "5.2",
+            "фанпей": "2.1",
+            "дюп": ("4.3", "7.3"),
+            "критика": "4.7",
+        }
+        for q, expected in slang_expectations.items():
+            hits = engine.search(q)
+            assert hits, f"No hits for slang query '{q}'"
+            top_codes = [h.rule.code for h in hits[:5]]
+            if isinstance(expected, tuple):
+                assert any(c in top_codes for c in expected), f"Query '{q}' expected one of {expected}, got {top_codes}"
+            else:
+                assert hits[0].rule.code == expected or expected in top_codes[:3], (
+                    f"Query '{q}' expected {expected} near top, got {top_codes}"
+                )
+            _assert_spans_valid(hits[:10])
 
-    for size_str in ("980x700", "900x660"):
-        app.root.geometry(f"{size_str}+80+40")
-        app.root.update()
-        _audit_tree(app.sidebar, "sidebar", size_str)
-        # Verify bottom tray & exit buttons are strictly visible inside sidebar
-        sb_h = app.sidebar.winfo_height()
-        assert app.btn_tray_hide.winfo_y() + app.btn_tray_hide.winfo_height() <= sb_h
-        assert app.btn_exit_side.winfo_y() + app.btn_exit_side.winfo_height() <= sb_h
-        for p in ("journal", "channels", "sound", "window"):
-            app._select_page(p)
-            app.root.update()
-            _audit_tree(app._pages[p], p, size_str)
+        # Typo fallback
+        typo_hits = engine.search("оскарбление")
+        assert typo_hits and any(h.rule.code == "4.2" for h in typo_hits[:3]), (
+            f"Typo fallback failed: {[h.rule.code for h in typo_hits[:5]]}"
+        )
+        _assert_spans_valid(typo_hits[:10])
 
-    app.hide_to_tray()
-    app.root.update()
-    app.restore_from_tray()
-    app.root.update()
+        # Section prefix "4"
+        sec4_hits = engine.search("4")
+        assert sec4_hits and any(h.rule.code.startswith("4.") for h in sec4_hits[:7]), (
+            f"Section prefix '4' failed: {[h.rule.code for h in sec4_hits[:10]]}"
+        )
+        assert sec4_hits[0].rule.code.startswith("4.")
+        _assert_spans_valid(sec4_hits[:15])
 
-    app.quit_app()
-    print("test_redesigned_ui: OK")
+        # active_client boost for server_extra
+        extra_hits_plain = engine.search("зарядки", active_client="")
+        extra_hits_boost = engine.search("зарядки", active_client="HiTech1211")
+        assert extra_hits_boost and extra_hits_boost[0].rule.server_extra, (
+            f"Expected server_extra boosted #1, got {[(h.rule.id, h.rule.server_extra) for h in extra_hits_boost[:5]]}"
+        )
+        assert "hitech" in extra_hits_boost[0].rule.server_name.lower() or "hitech" in extra_hits_boost[0].rule.id.lower()
+        if extra_hits_plain and extra_hits_plain[0].rule.id == extra_hits_boost[0].rule.id:
+            assert extra_hits_boost[0].score >= extra_hits_plain[0].score
+        _assert_spans_valid(extra_hits_boost[:10])
+
+        # Trigger label -> rule codes resolution
+        assert "4.2" in resolve_rule_codes_for_trigger("4.2 Реклама/Ссылка", catalog)
+        assert "2.1" in resolve_rule_codes_for_trigger("RMT / Реал", catalog)
+        cheats = resolve_rule_codes_for_trigger("Читы / Дюп", catalog)
+        assert "4.3" in cheats or "7.1" in cheats or "7.3" in cheats, f"Unexpected cheats codes: {cheats}"
+        assert "4.4" in resolve_rule_codes_for_trigger("4.4 Варп shop", catalog)
+        assert "4.1" in resolve_rule_codes_for_trigger("4.1 Капс", catalog)
+        assert "4.2" in resolve_rule_codes_for_trigger("4.2 Мат", catalog)
+
+        # Custom rule CRUD & persistence across reload
+        added = catalog.add_custom_rule(
+            {
+                "code": "9.9",
+                "title": "Тестовое правило",
+                "text": "Запрещено использовать тестовый эксплойт.",
+                "keywords": ["тестэксплойт"],
+                "sanction_hint": "Warn / 1h",
+            }
+        )
+        assert added.is_custom and added.id.startswith("custom:")
+        assert catalog.get_rule(added.id) is not None
+
+        updated = catalog.update_custom_rule(added.id, {"title": "Обновлённое тестовое правило"})
+        assert updated is not None and updated.title == "Обновлённое тестовое правило"
+
+        reloaded = RulesCatalog(app_dir=tmp_dir, bundled_path=bundled_db)
+        reloaded_rule = reloaded.get_rule(added.id)
+        assert reloaded_rule is not None and reloaded_rule.title == "Обновлённое тестовое правило"
+
+        assert reloaded.delete_custom_rule(added.id) is True
+        assert reloaded.get_rule(added.id) is None
+        reloaded_after_del = RulesCatalog(app_dir=tmp_dir, bundled_path=bundled_db)
+        assert reloaded_after_del.get_rule(added.id) is None
+
+    print("test_rules_catalog_and_search: OK")
+
+
+def test_warp_ad_radar_and_config_migration() -> None:
+    tracker = WarpAdTracker(cooldown_min=10)
+    assert tracker.check_message("Alpha", "/warp tp shop1", cooldown_sec=600.0, now=1000.0) is None
+    assert tracker.check_message("Beta", "/warp tp shop2", cooldown_sec=600.0, now=1200.0) is None
+    assert tracker.check_message("Gamma", "/warp tp shop3", cooldown_sec=600.0, now=1350.0) is None
+
+    active = tracker.get_active_cooldowns(now=1400.0)
+    assert len(active) == 3
+    assert [e["sender"] for e in active] == ["Gamma", "Beta", "Alpha"]
+    assert active[0]["remaining_sec"] > active[1]["remaining_sec"] > active[2]["remaining_sec"]
+    assert all(e["cooldown_min"] == 10 for e in active)
+
+    # At now=1650, Alpha (1000+600=1600) expired and should be pruned
+    active_later = tracker.get_active_cooldowns(now=1650.0)
+    assert [e["sender"] for e in active_later] == ["Gamma", "Beta"]
+
+    # Respects shorter cooldown_min when updated on tracker
+    tracker.cooldown_min = 5
+    # At now=1660, Beta (1200+300=1500) and Gamma (1350+300=1650) are expired
+    assert tracker.get_active_cooldowns(now=1660.0) == []
+
+    # Legacy config.json migration (missing new fields) & clamping
+    legacy_payload = {
+        "pm_enabled": True,
+        "player_nick": "LegacyPlayer",
+        "triggers": ["помощь"],
+        "window_width": 400,
+        "window_height": 99999,
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        legacy_cfg = Path(tmp) / "config.json"
+        legacy_cfg.write_text(json.dumps(legacy_payload, ensure_ascii=False), encoding="utf-8")
+        migrated = load_config(legacy_cfg)
+        assert migrated.player_nick == "LegacyPlayer"
+        assert migrated.triggers == ["помощь"]
+        assert isinstance(migrated.pinned_rules, list) and "4.2" in migrated.pinned_rules
+        assert migrated.collapsed_nav_groups == []
+        assert migrated.auto_update_rules_db is True
+        assert isinstance(migrated.rules_db_url, str) and migrated.rules_db_url.startswith("http")
+        assert migrated.selected_rule_duration == "1h"
+        assert migrated.window_width == 900
+        assert migrated.window_height == 2160
+
+    # Also verify pure missing new fields get valid defaults
+    minimal = NotifierConfig.from_dict({"pm_enabled": False})
+    assert minimal.pm_enabled is False
+    assert minimal.window_width == 1040
+    assert minimal.window_height == 720
+    assert minimal.selected_rule_duration == "1h"
+    assert minimal.auto_update_rules_db is True
+    assert minimal.collapsed_nav_groups == []
+
+    print("test_warp_ad_radar_and_config_migration: OK")
+
+
+def test_webview_backend_and_ui_gate() -> None:
+    import re
+    import time
+    from html.parser import HTMLParser
+    from ui.bridge import AppBackend, WebApi
+    from ui.hud_host import ThreadedHudHost
+
+    # 1. Isolated TempDir backend + WebApi + ThreadedHudHost verification
+    with tempfile.TemporaryDirectory() as iso_tmp:
+        iso_dir = Path(iso_tmp)
+        iso_log = iso_dir / "notifier.log"
+        backend = AppBackend(app_dir=iso_dir, log_path=iso_log)
+        api = WebApi(backend)
+        try:
+            boot = api.get_bootstrap()
+            assert boot["app_name"] == "McSkillTrigger", f"Unexpected app_name: {boot.get('app_name')!r}"
+            assert boot["config"]["ui_theme"] in ("dark", "light")
+            assert boot["rules_meta"]["count"] >= 50
+            assert isinstance(boot["sound_presets"], list) and len(boot["sound_presets"]) >= 5
+
+            # save_config & ui_theme clamp
+            r_light = api.save_config({"ui_theme": "light"})
+            assert r_light["ok"] is True and r_light["config"]["ui_theme"] == "light"
+            r_bad_theme = api.save_config({"ui_theme": "neon_purple"})
+            assert r_bad_theme["ok"] is True and r_bad_theme["config"]["ui_theme"] == "dark"
+
+            # toggle_pause
+            p0 = bool(boot["paused"])
+            p1 = api.toggle_pause()["paused"]
+            assert p1 is (not p0)
+            p2 = api.toggle_pause()["paused"]
+            assert p2 is p0
+
+            # trigger_test_alert & clear_history
+            t_res = api.trigger_test_alert()
+            assert t_res["ok"] is True and t_res["stats"]["total"] >= 1
+            assert isinstance(t_res["entry"], dict) and t_res["entry"]["sender"]
+            c_res = api.clear_history()
+            assert c_res["ok"] is True and c_res["stats"]["total"] == 0
+
+            # search_rules, get_rule, toggle_pin_rule
+            sr = api.search_rules({"query": "4.2", "limit": 10})
+            assert sr["total"] >= 1 and sr["hits"][0]["rule"]["code"] == "4.2"
+            gr = api.get_rule("4.2")
+            assert gr["rule"] is not None and gr["rule"]["code"] == "4.2"
+            pins_before = list(api.get_bootstrap()["config"]["pinned_rules"])
+            pins_after = api.toggle_pin_rule("4.1")["pinned_rules"]
+            assert ("4.1" in pins_after) != ("4.1" in pins_before)
+            api.toggle_pin_rule("4.1")  # restore
+
+            # Custom rule CRUD
+            added = api.add_custom_rule(
+                {
+                    "code": "9.8",
+                    "title": "Тестовый пункт",
+                    "text": "Проверка создания пользовательского правила.",
+                    "keywords": ["тестпункт"],
+                    "sanction_hint": "Warn",
+                }
+            )
+            assert added["ok"] is True and added["rule"]["id"].startswith("custom:")
+            cr_id = added["rule"]["id"]
+            upd = api.update_custom_rule(cr_id, {"title": "Обновлённый пункт"})
+            assert upd["ok"] is True and upd["rule"]["title"] == "Обновлённый пункт"
+            deleted = api.delete_custom_rule(cr_id)
+            assert deleted["ok"] is True
+            assert api.get_rule(cr_id)["rule"] is None
+
+            # Warp cooldowns
+            cd_list = api.get_active_warp_cooldowns()
+            assert isinstance(cd_list, list)
+        finally:
+            backend.shutdown()
+
+    # ThreadedHudHost clean non-blocking start / show / shutdown
+    hud_host = ThreadedHudHost(lambda: NotifierConfig(popup_enabled=True, popup_duration_sec=1.5))
+    hud_host.start()
+    hud_host.show(PopupPayload("PM", "SmokeUser", "s1", "12:00:00", "HUD host test", []))
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline and not hud_host.cards:
+        time.sleep(0.05)
+    assert len(hud_host.cards) >= 1, "ThreadedHudHost did not display card"
+    hud_host.close_all()
+    hud_host.shutdown(timeout=2.0)
+    assert not hud_host.is_running, "ThreadedHudHost thread still alive after shutdown"
+
+    # 2. Static Nothing OS x unslop gate on ui/web/*
+    web_dir = APP_DIR / "ui" / "web"
+    expected_pages = ("journal", "rules", "channels", "detector", "sound", "hud", "system")
+    for fname in ("index.html", "styles.css", "icons.js", "app.js"):
+        assert (web_dir / fname).is_file(), f"Missing web asset: {fname}"
+
+    html_txt = (web_dir / "index.html").read_text(encoding="utf-8")
+    css_txt = (web_dir / "styles.css").read_text(encoding="utf-8")
+    icons_txt = (web_dir / "icons.js").read_text(encoding="utf-8")
+    js_txt = (web_dir / "app.js").read_text(encoding="utf-8")
+
+    # Zero emoji across all ui/web files
+    emoji_re = re.compile(
+        "["
+        "\U0001F300-\U0001FAFF"
+        "\U00002600-\U000027BF"
+        "\U0001F1E6-\U0001F1FF"
+        "]"
+    )
+    for fname, content in (("index.html", html_txt), ("styles.css", css_txt), ("icons.js", icons_txt), ("app.js", js_txt)):
+        em = emoji_re.findall(content)
+        assert not em, f"Emoji found in {fname}: {em[:5]}"
+
+    # Zero visible '!' in HTML text/title/placeholder/aria-label
+    class _VisibleTextExclParser(HTMLParser):
+        def __init__(self) -> None:
+            super().__init__()
+            self._skip = 0
+            self.hits: list[str] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag in ("script", "style"):
+                self._skip += 1
+            for k, v in attrs:
+                if k in ("title", "placeholder", "aria-label") and v and "!" in v:
+                    self.hits.append(f"{tag}[{k}]={v!r}")
+
+        def handle_endtag(self, tag: str) -> None:
+            if tag in ("script", "style") and self._skip > 0:
+                self._skip -= 1
+
+        def handle_data(self, data: str) -> None:
+            if self._skip == 0 and "!" in data:
+                self.hits.append(data.strip())
+
+    vp = _VisibleTextExclParser()
+    vp.feed(html_txt)
+    assert not vp.hits, f"Visible '!' in index.html: {vp.hits[:5]}"
+
+    # Zero '!' inside JS string literals (excluding code like != or CSS/HTML tags)
+    js_str_excl: list[str] = []
+    for m in re.finditer(r'(["\'])(?:\\.|(?!\1)[^\\\n])*\1', js_txt):
+        s = m.group(0)[1:-1]
+        if "!" in s and not s.startswith("<!") and "!=" not in s and "!important" not in s:
+            js_str_excl.append(s[:60])
+    assert not js_str_excl, f"Visible '!' in app.js strings: {js_str_excl[:5]}"
+
+    # CSS unslop checks
+    assert not re.search(r"transition\s*:\s*all\b", css_txt, re.I), "Found forbidden 'transition: all' in styles.css"
+    assert not re.search(r"font-weight\s*:\s*(700|800|900|bold)\b", css_txt, re.I), (
+        "Found forbidden font-weight >=700/bold in styles.css"
+    )
+
+    # All 7 pages present, NO templates page
+    for p in expected_pages:
+        assert f'data-page="{p}"' in html_txt, f"Missing page section data-page='{p}'"
+    assert 'data-page="templates"' not in html_txt and 'id="page-templates"' not in html_txt, (
+        "Unexpected templates page found"
+    )
+
+    # 3. Playwright browser audit + 9 screenshots
+    from playwright.sync_api import sync_playwright
+
+    shots_dir = Path(
+        r"C:\Users\John\.gemini\antigravity\brain\d1e0930e-e581-436e-b4a2-5e05b3633233\scratch\screenshots"
+    )
+    shots_dir.mkdir(parents=True, exist_ok=True)
+    index_uri = (web_dir / "index.html").resolve().as_uri()
+
+    console_errors: list[str] = []
+    page_errors: list[str] = []
+
+    with sync_playwright() as pw:
+        try:
+            browser = pw.chromium.launch(channel="msedge", headless=True)
+        except Exception:
+            browser = pw.chromium.launch(headless=True)
+
+        context = browser.new_context(viewport={"width": 1040, "height": 720}, device_scale_factor=1)
+        page = context.new_page()
+        page.add_init_script("window.__MCSKILL_MOCK__ = true;")
+        page.on("console", lambda msg: console_errors.append(msg.text) if msg.type == "error" else None)
+        page.on("pageerror", lambda err: page_errors.append(str(err)))
+
+        page.goto(index_uri, wait_until="domcontentloaded")
+        page.wait_for_timeout(450)
+
+        def _check_no_overflow(label: str) -> None:
+            metrics = page.evaluate(
+                """() => {
+                    const doc = document.documentElement;
+                    const body = document.body;
+                    const active = document.querySelector('section.page.is-active');
+                    const main = document.querySelector('main, .main, .content');
+                    return {
+                        docSW: doc.scrollWidth, docCW: doc.clientWidth,
+                        bodySW: body.scrollWidth, bodyCW: body.clientWidth,
+                        pageSW: active ? active.scrollWidth : 0,
+                        pageCW: active ? active.clientWidth : 0,
+                        mainSW: main ? main.scrollWidth : 0,
+                        mainCW: main ? main.clientWidth : 0,
+                    };
+                }"""
+            )
+            assert metrics["docSW"] <= metrics["docCW"] + 1, f"[{label}] document horizontal overflow: {metrics}"
+            assert metrics["bodySW"] <= metrics["bodyCW"] + 1, f"[{label}] body horizontal overflow: {metrics}"
+            assert metrics["pageSW"] <= metrics["pageCW"] + 1, f"[{label}] active page horizontal overflow: {metrics}"
+            if metrics["mainCW"] > 0:
+                assert metrics["mainSW"] <= metrics["mainCW"] + 1, f"[{label}] main horizontal overflow: {metrics}"
+
+        def _nav(page_key: str) -> None:
+            page.locator(f'.nav-item[data-nav="{page_key}"]').click()
+            page.wait_for_timeout(200)
+
+        # Ensure dark theme at 1040x720 and audit all 7 pages + capture 7 screenshots
+        page.set_viewport_size({"width": 1040, "height": 720})
+        page.wait_for_timeout(150)
+        for p in expected_pages:
+            _nav(p)
+            _check_no_overflow(f"{p}@1040x720")
+            page.screenshot(path=str(shots_dir / f"{p}_dark_1040.png"), full_page=False)
+
+        # Interactive Ctrl+K focus & rule search highlight
+        _nav("journal")
+        page.keyboard.press("Control+k")
+        page.wait_for_timeout(200)
+        active_id = page.evaluate("() => document.activeElement ? document.activeElement.id : ''")
+        assert active_id == "rules-search", f"Ctrl+K expected focus on #rules-search, got {active_id!r}"
+        page.locator("#rules-search").fill("мат")
+        page.wait_for_timeout(250)
+        hl_count = page.locator("#page-rules mark.hl").count()
+        assert hl_count >= 1, f"Expected highlighted <mark class='hl'> for 'мат', got {hl_count}"
+        page.locator("#rules-search").fill("")
+        page.wait_for_timeout(180)
+
+        # Interactive custom rule modal (HardwareOverlay)
+        page.locator("#btn-rule-add-custom").click()
+        page.wait_for_timeout(200)
+        modal_hidden = page.evaluate("() => document.getElementById('modal-custom-rule').classList.contains('hidden')")
+        assert modal_hidden is False, "Expected #modal-custom-rule to be visible"
+        page.locator("#btn-modal-close").click()
+        page.wait_for_timeout(150)
+        modal_hidden_after = page.evaluate("() => document.getElementById('modal-custom-rule').classList.contains('hidden')")
+        assert modal_hidden_after is True, "Expected #modal-custom-rule to be hidden after close"
+
+        # Audit all 7 pages at 900x660 + screenshot rules_dark_900.png
+        page.set_viewport_size({"width": 900, "height": 660})
+        page.wait_for_timeout(200)
+        for p in expected_pages:
+            _nav(p)
+            _check_no_overflow(f"{p}@900x660")
+            if p == "rules":
+                page.screenshot(path=str(shots_dir / "rules_dark_900.png"), full_page=False)
+
+        # Light Matte theme toggle at 1040x720 + screenshot journal_light_1040.png
+        page.set_viewport_size({"width": 1040, "height": 720})
+        _nav("journal")
+        page.locator("#btn-theme-toggle").click()
+        page.wait_for_timeout(250)
+        theme_val = page.evaluate("() => document.documentElement.getAttribute('data-theme')")
+        assert theme_val == "light", f"Expected data-theme='light' after toggle, got {theme_val!r}"
+        _check_no_overflow("journal_light@1040x720")
+        page.screenshot(path=str(shots_dir / "journal_light_1040.png"), full_page=False)
+
+        browser.close()
+
+    assert not console_errors, f"Console errors detected: {console_errors}"
+    assert not page_errors, f"Page errors detected: {page_errors}"
+
+    print(f"test_webview_backend_and_ui_gate: OK (9 screenshots saved to {shots_dir})")
 
 
 if __name__ == "__main__":
@@ -738,10 +1100,12 @@ if __name__ == "__main__":
     test_mcskill_rules_detector()
     test_triggers_pack_hot_reload()
     test_warp_ad_tracker()
+    test_warp_ad_radar_and_config_migration()
+    test_rules_catalog_and_search()
     test_updater()
     test_real_log_lines()
     test_config_migration_and_sounds()
     test_process_watcher()
     test_tailer_and_hud()
-    test_redesigned_ui()
+    test_webview_backend_and_ui_gate()
     print("ALL SMOKE TESTS PASSED")

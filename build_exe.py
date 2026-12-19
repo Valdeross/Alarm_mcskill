@@ -15,7 +15,33 @@ if str(APP_DIR) not in sys.path:
 
 from main import _create_app_icon_ico
 
+HIDDEN_IMPORTS = [
+    "PIL._tkinter_finder",
+    "webview.platforms.winforms",
+    "webview.platforms.edgechromium",
+    "pythonnet",
+    "clr_loader",
+    "clr",
+    "bottle",
+    "rules_catalog",
+    "rules_search",
+    "rules_sync",
+    "ui",
+    "ui.bridge",
+    "ui.webview_app",
+    "ui.hud_host",
+    "ui.tray",
+    "ui.theme",
+]
+
+COLLECT_ALL_PACKAGES = [
+    "webview",
+    "pythonnet",
+    "clr_loader",
+]
+
 EXCLUDE_MODULES = [
+    "customtkinter",
     "numpy",
     "yaml",
     "charset_normalizer",
@@ -140,8 +166,16 @@ def main() -> int:
     manifest_path = APP_DIR / "asInvoker.manifest"
     version_path = APP_DIR / "version_info.txt"
     pack_path = APP_DIR / "triggers_pack.json"
+    rules_db_path = APP_DIR / "rules_db.json"
+    web_ui_dir = APP_DIR / "ui" / "web"
     if not pack_path.is_file():
         print("ERROR: triggers_pack.json not found at", pack_path)
+        return 1
+    if not rules_db_path.is_file():
+        print("ERROR: rules_db.json not found at", rules_db_path)
+        return 1
+    if not (web_ui_dir / "index.html").is_file():
+        print("ERROR: ui/web/index.html not found at", web_ui_dir)
         return 1
 
     dist_dir = APP_DIR / "dist"
@@ -166,12 +200,12 @@ def main() -> int:
         "--windowed",
         "--name",
         "McSkillChatTrigger",
-        "--collect-data",
-        "customtkinter",
+        "--add-data",
+        f"{web_ui_dir};ui/web",
         "--add-data",
         f"{pack_path};.",
-        "--hidden-import",
-        "PIL._tkinter_finder",
+        "--add-data",
+        f"{rules_db_path};.",
         "--paths",
         str(APP_DIR),
         "--distpath",
@@ -181,6 +215,10 @@ def main() -> int:
         "--specpath",
         str(APP_DIR),
     ]
+    for pkg in COLLECT_ALL_PACKAGES:
+        cmd.extend(["--collect-all", pkg])
+    for mod in HIDDEN_IMPORTS:
+        cmd.extend(["--hidden-import", mod])
     for mod in EXCLUDE_MODULES:
         cmd.extend(["--exclude-module", mod])
     if manifest_path.is_file():

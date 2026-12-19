@@ -1,5 +1,5 @@
 {
-  "version": "1.0.5",
+  "version": "1.0.6",
   "download_url": "https://github.com/Valdeross/Alarm_mcskill/raw/main/release/McSkillChatTrigger_Release.zip",
-  "notes": "Кэширование ника и восстановление после ротации, поддержка cp1251 и BunkerTech [$], автообновление пака триггеров (triggers_pack.json), исправление трея и HUD, сжатие сборки -54%"
+  "notes": "Переход на GPU-ускоренный интерфейс Edge WebView2 в стиле Nothing OS × unslop (тёмная OLED и светлая матовая темы), группировка 7 вкладок в 4 раздела, офлайн-справочник и поиск по 227 правилам McSkill (Ctrl+K, сленг, старые коды, опечатки, синхронизация с mcskill.net), мост «Лента ↔ Правила», радар КД рекламы варпов 4.4 и документация DOCS.md"
 }

@@ -1,4 +1,4 @@
-customtkinter>=5.2.2
+pywebview>=5.0
 pillow>=11.0.0
 pywin32>=308
 pyinstaller>=6.10.0

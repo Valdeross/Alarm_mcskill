@@ -10,7 +10,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List
 
-APP_VERSION = "1.0.5"
+APP_VERSION = "1.0.6"
 GITHUB_REPO = "Valdeross/Alarm_mcskill"
 
 _log = logging.getLogger("mcskill_notifier")
@@ -63,6 +63,8 @@ TRIGGERS_PACK_CACHE_PATH = APP_DIR / "triggers_pack.json"
 
 DEFAULT_MCSKILL_EXE = _detect_default_mcskill_exe()
 DEFAULT_CLIENTS_DIR = _detect_default_clients_dir()
+DEFAULT_RULES_DB_URL = f"https://raw.githubusercontent.com/{GITHUB_REPO}/main/rules_db.json"
+ALLOWED_RULE_DURATIONS = ("30m", "1h", "2h", "6h", "1d", "7d")
 
 # next_chat channel bitmap glyphs
 GLYPH_LOCAL = "\ua401"   # ꐁ
@@ -226,10 +228,20 @@ class NotifierConfig:
     popup_scale: float = 1.0
     popup_font_size: int = 9
 
-    # App behavior & remote trigger pack sync
+    # App behavior & remote trigger pack / rules db sync
     minimize_to_tray: bool = True
     auto_update_triggers_pack: bool = True
     triggers_pack_url: str = ""
+    auto_update_rules_db: bool = True
+    rules_db_url: str = DEFAULT_RULES_DB_URL
+
+    # UI preferences & workspace state
+    pinned_rules: List[str] = field(default_factory=lambda: ["4.1", "4.2", "4.4"])
+    collapsed_nav_groups: List[str] = field(default_factory=list)
+    selected_rule_duration: str = "1h"
+    window_width: int = 1040
+    window_height: int = 720
+    ui_theme: str = "dark"
 
     @classmethod
     def from_dict(cls, raw: dict) -> "NotifierConfig":
@@ -245,6 +257,7 @@ class NotifierConfig:
             "player_nick",
             "custom_wav_path",
             "triggers_pack_url",
+            "rules_db_url",
         ):
             if str_key in raw:
                 data[str_key] = _safe_str(raw[str_key], data[str_key])
@@ -264,6 +277,7 @@ class NotifierConfig:
             "popup_click_through",
             "minimize_to_tray",
             "auto_update_triggers_pack",
+            "auto_update_rules_db",
         ):
             if bool_key in raw:
                 data[bool_key] = _safe_bool(raw[bool_key], data[bool_key])
@@ -282,6 +296,36 @@ class NotifierConfig:
             ]
         else:
             data["triggers"] = list(defaults.triggers)
+
+        for list_key in ("pinned_rules", "collapsed_nav_groups"):
+            raw_list = raw.get(list_key)
+            if isinstance(raw_list, list):
+                deduped: List[str] = []
+                seen = set()
+                for item in raw_list:
+                    if item is None or isinstance(item, bool):
+                        continue
+                    s = str(item).strip()
+                    if s and s not in seen:
+                        seen.add(s)
+                        deduped.append(s)
+                data[list_key] = deduped
+            else:
+                data[list_key] = list(getattr(defaults, list_key))
+
+        sel_dur = raw.get("selected_rule_duration", data["selected_rule_duration"])
+        if isinstance(sel_dur, str) and sel_dur.strip() in ALLOWED_RULE_DURATIONS:
+            data["selected_rule_duration"] = sel_dur.strip()
+        else:
+            data["selected_rule_duration"] = defaults.selected_rule_duration
+
+        if "window_width" in raw:
+            data["window_width"] = _safe_int(raw["window_width"], data["window_width"], 900, 3840)
+        if "window_height" in raw:
+            data["window_height"] = _safe_int(raw["window_height"], data["window_height"], 660, 2160)
+
+        ui_theme = str(raw.get("ui_theme", data["ui_theme"]) or "dark").strip().lower()
+        data["ui_theme"] = ui_theme if ui_theme in ("dark", "light") else "dark"
 
         for vol_key in ("sound_volume", "pm_volume", "mod_volume", "trigger_volume"):
             if vol_key in raw:

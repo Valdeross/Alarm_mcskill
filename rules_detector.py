@@ -405,8 +405,15 @@ def extract_warp_ad(text: str) -> Optional[str]:
 class WarpAdTracker:
     """Tracks per-player warp advertisements and flags repeats faster than cooldown_sec."""
 
-    def __init__(self) -> None:
+    def __init__(self, cooldown_min: int = 10) -> None:
         self._last_ad_time: Dict[str, float] = {}
+        self._last_ad_meta: Dict[str, Tuple[str, str]] = {}
+        self.cooldown_min: int = max(1, int(cooldown_min))
+
+    def _effective_cooldown_sec(self, cooldown_sec: Optional[float] = None) -> float:
+        if cooldown_sec is not None:
+            return max(1.0, float(cooldown_sec))
+        return max(1.0, float(self.cooldown_min) * 60.0)
 
     def check_message(
         self,
@@ -419,27 +426,76 @@ class WarpAdTracker:
         if not warp_name:
             return None
 
-        key = sender.strip().lower()
+        display_sender = sender.strip()
+        key = display_sender.lower()
         if not key:
             return None
 
+        eff_cd = max(1.0, float(cooldown_sec))
+        self.cooldown_min = max(1, int(round(eff_cd / 60.0)))
         ts = time.monotonic() if now is None else now
         if len(self._last_ad_time) > 64:
-            stale_after = max(cooldown_sec * 2.0, 1200.0)
+            stale_after = max(eff_cd * 2.0, 1200.0)
             self._last_ad_time = {
                 k: v for k, v in self._last_ad_time.items() if (ts - v) < stale_after
             }
+            self._last_ad_meta = {
+                k: m for k, m in self._last_ad_meta.items() if k in self._last_ad_time
+            }
 
         prev = self._last_ad_time.get(key)
-        if prev is None or (ts - prev) >= cooldown_sec:
+        if prev is None or (ts - prev) >= eff_cd:
             self._last_ad_time[key] = ts
+            self._last_ad_meta[key] = (display_sender, warp_name)
             return None
 
         elapsed = max(0, int(round(ts - prev)))
         mins, secs = divmod(elapsed, 60)
         elapsed_str = f"{mins}м{secs:02d}с" if mins else f"{secs}с"
-        limit_min = max(1, int(round(cooldown_sec / 60.0)))
+        limit_min = max(1, int(round(eff_cd / 60.0)))
         return f"4.4 Варп {warp_name} ({elapsed_str} < {limit_min}м)"
+
+    def get_active_cooldowns(self, now: Optional[float] = None) -> List[dict]:
+        """Return active warp ad cooldowns sorted by remaining_sec descending (most recent first).
+
+        Prunes expired entries using the tracker's current ``cooldown_min``.
+        """
+        ts = time.monotonic() if now is None else now
+        eff_cd = self._effective_cooldown_sec()
+        limit_min = max(1, int(round(eff_cd / 60.0)))
+
+        expired_keys: List[str] = []
+        active: List[dict] = []
+
+        for key, prev in self._last_ad_time.items():
+            elapsed = ts - prev
+            if elapsed >= eff_cd:
+                expired_keys.append(key)
+                continue
+            remaining = max(1, int(round(eff_cd - elapsed))) if (eff_cd - elapsed) > 0 else 0
+            if remaining <= 0:
+                expired_keys.append(key)
+                continue
+            meta = self._last_ad_meta.get(key)
+            if meta is not None:
+                display_sender, warp_name = meta
+            else:
+                display_sender, warp_name = key, ""
+            active.append(
+                {
+                    "sender": display_sender,
+                    "warp": warp_name,
+                    "remaining_sec": remaining,
+                    "cooldown_min": limit_min,
+                }
+            )
+
+        for key in expired_keys:
+            self._last_ad_time.pop(key, None)
+            self._last_ad_meta.pop(key, None)
+
+        active.sort(key=lambda item: (-item["remaining_sec"], item["sender"].lower()))
+        return active
 
 
 load_initial_pack()
